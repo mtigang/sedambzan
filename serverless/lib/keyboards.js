@@ -638,9 +638,10 @@ export function shiftModePickInline(channelKey) {
   });
 }
 
-export function shiftSlotsInline(channelKey, takenMap, myStarts, slotsOverride, ownerMode) {
+export function shiftSlotsInline(channelKey, takenMap, myStarts, slotsOverride, ownerMode, slotCounts) {
   const slots = slotsOverride && slotsOverride.length ? slotsOverride : buildShiftSlots();
   const rows = [];
+  const MAX_SLOT = 2;
   function bucket(hm) {
     const parts = String(hm || '0').split(':');
     const h = Number(parts[0]) || 0;
@@ -648,10 +649,15 @@ export function shiftSlotsInline(channelKey, takenMap, myStarts, slotsOverride, 
   }
   const takenNorm = {};
   for (const [k, v] of Object.entries(takenMap || {})) {
-    // skip invalid zero-length markers
     if (!k) continue;
     takenNorm[bucket(k)] = v;
   }
+  const countNorm = {};
+  for (const [k, v] of Object.entries(slotCounts || {})) {
+    if (!k) continue;
+    countNorm[bucket(k)] = Number(v) || 0;
+  }
+  // اگر slotCounts نبود از takenMap به‌عنوان حداقل ۱ نفر استفاده کن
   const myNorm = new Set();
   if (myStarts) {
     for (const x of myStarts) myNorm.add(bucket(x));
@@ -659,27 +665,46 @@ export function shiftSlotsInline(channelKey, takenMap, myStarts, slotsOverride, 
   for (const s of slots) {
     const key = bucket(s.hourKey || s.start);
     const takenBy = takenNorm[key];
+    let cnt = countNorm[key] != null ? countNorm[key] : (takenBy ? 1 : 0);
     const isMine = myNorm.has(key);
-    if (takenBy && !isMine) {
+    const fullForOthers = cnt >= MAX_SLOT && !isMine;
+    if (fullForOthers) {
       if (ownerMode) {
-        // مالک/مدیر: امکان لغو شیفت دیگران + ادمین عادی می‌تواند همان بازه را هم بردارد
         rows.push([
           {
-            text: btnText((s.label || s.hourKey || 'شیفت') + ' (لغو دیگران)', 'لغو'),
+            text: btnText((s.label || s.hourKey || 'شیفت') + ' (پر ۲/۲ — لغو)', 'پر'),
+            callback_data: 'shift_ocancel|' + channelKey + '|' + key,
+            style: 'danger',
+          },
+        ]);
+      } else {
+        rows.push([
+          {
+            text: btnText((s.label || s.hourKey || 'شیفت') + ' (پر ۲/۲)', 'پر'),
+            callback_data: 'shift_full|' + channelKey + '|' + key,
+            style: 'danger',
+          },
+        ]);
+      }
+    } else if (takenBy && !isMine) {
+      // ۱ نفر هست — نفر دوم می‌تواند بیاید
+      if (ownerMode) {
+        rows.push([
+          {
+            text: btnText((s.label || s.hourKey || 'شیفت') + ' (۱/۲ — لغو)', 'لغو'),
             callback_data: 'shift_ocancel|' + channelKey + '|' + key,
             style: 'danger',
           },
           {
-            text: btnText('انتخاب', 'انتخاب'),
+            text: btnText('انتخاب ۲/۲', 'انتخاب'),
             callback_data: 'shift_pick|' + channelKey + '|' + String(s.start || '') + '|' + String(s.end || ''),
             style: 'success',
           },
         ]);
       } else {
-        // چند ادمین روی یک بازه مجازند — قرمز/پر نشان نده
         rows.push([
           {
-            text: btnText((s.label || s.hourKey || 'شیفت') + ' (قابل انتخاب)', 'شیفت'),
+            text: btnText((s.label || s.hourKey || 'شیفت') + ' (۱/۲)', 'شیفت'),
             callback_data: 'shift_pick|' + channelKey + '|' + String(s.start || '') + '|' + String(s.end || ''),
             style: 'success',
           },

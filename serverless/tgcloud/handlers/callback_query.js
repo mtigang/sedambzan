@@ -65,6 +65,9 @@ import {
   getReviewBatch,
   findAdminShiftConflict,
   isChannelSlotTaken,
+  countChannelSlotAdmins,
+  isChannelSlotFull,
+  MAX_ADMINS_PER_SHIFT_SLOT,
   dedupeActiveShifts,
   cancelAllPermanentShifts,
   cancelInvalidShifts,
@@ -1834,20 +1837,28 @@ if (data.startsWith('ban_user:')) {
       }
       let link = null;
       let mid = null;
+      const ckPub = normalizeChannelKey(row.channelKey || row.channel_key) || (row.channelKey || row.channel_key);
       try {
-        const sent = await api.sendMessage({
-          chat_id: conf.chatId,
-          text: toBoldHtml(row.content),
-          parse_mode: 'HTML',
-        });
-        mid = sent && sent.message_id;
-        if (!mid) throw new Error('message_id خالی');
-        const ckPub = normalizeChannelKey(row.channelKey || row.channel_key) || (row.channelKey || row.channel_key);
-        try {
-          await rememberChannelMessage(ckPub, mid, id);
-        } catch (_e) {}
-        // لینک فقط بعد از message_id واقعی کانال و با resolve (یوزرنیم صحیح)
-        link = await resolveChannelMessageLink(conf.chatId, mid, ckPub);
+        const ref0 = await findChannelMessageByInternalId(id);
+        if (ref0 && ref0.channelMsgId) {
+          mid = Number(ref0.channelMsgId);
+          link = await resolveChannelMessageLink(conf.chatId, mid, ckPub);
+        }
+      } catch (_e) {}
+      try {
+        if (!mid) {
+          const sent = await api.sendMessage({
+            chat_id: conf.chatId,
+            text: toBoldHtml(row.content),
+            parse_mode: 'HTML',
+          });
+          mid = sent && sent.message_id;
+          if (!mid) throw new Error('message_id خالی');
+          try {
+            await rememberChannelMessage(ckPub, mid, id);
+          } catch (_e) {}
+          link = await resolveChannelMessageLink(conf.chatId, mid, ckPub);
+        }
       } catch (e) {
         console.error('search_approve publish', e);
         try {
@@ -1871,7 +1882,7 @@ if (data.startsWith('ban_user:')) {
             reviewedAt: new Date(),
             rejectReason: null,
           })
-          .where(eq(messages.id, id))
+          .where(and(eq(messages.id, id), eq(messages.status, 'publishing')))
           .run();
       } catch (e) {
         console.error('search_approve status', e);
@@ -2009,24 +2020,22 @@ if (data.startsWith('ban_user:')) {
         }
         pendingRow.channelKey = conf.key || ckNorm || pendingRow.channelKey;
 
-        // فقط lookup سبک msgch: — بدون اسکن settings
+        // همیشه قبل از send، نگاشت کانال را چک کن (idempotent — جلوگیری از پست تکراری)
         let mid = null;
         let link = null;
         let alreadyPosted = false;
-        if (st0 === 'publishing') {
-          try {
-            const ref = await findChannelMessageByInternalId(id);
-            if (ref && ref.channelMsgId) {
-              alreadyPosted = true;
-              mid = Number(ref.channelMsgId);
-              link = await resolveChannelMessageLink(
-                conf.chatId,
-                mid,
-                pendingRow.channelKey
-              );
-            }
-          } catch (_e) {}
-        }
+        try {
+          const ref = await findChannelMessageByInternalId(id);
+          if (ref && ref.channelMsgId) {
+            alreadyPosted = true;
+            mid = Number(ref.channelMsgId);
+            link = await resolveChannelMessageLink(
+              conf.chatId,
+              mid,
+              pendingRow.channelKey
+            );
+          }
+        } catch (_e) {}
 
         if (!alreadyPosted) {
           try {
@@ -2065,7 +2074,7 @@ if (data.startsWith('ban_user:')) {
           }
         }
 
-        // approved
+        // approved — فقط از publishing (جلوگیری از race)
         try {
           await db
             .update(messages)
@@ -2075,7 +2084,7 @@ if (data.startsWith('ban_user:')) {
               reviewedAt: new Date(),
               rejectReason: null,
             })
-            .where(eq(messages.id, id))
+            .where(and(eq(messages.id, id), eq(messages.status, 'publishing')))
             .run();
         } catch (e) {
           console.error('approve status', e);
@@ -6509,13 +6518,21 @@ if (data === 'ann_continue') {
         return true;
       });
       const takenMap = {};
+      const slotCounts = {};
+      const slotAdmins = {};
       const myStarts = new Set();
       for (const s of occupied) {
         // کلید باکت ساعت شروع تا با دکمه‌ها یکی باشد
         const parts = String(s.startHm || '0').split(':');
         const key = String(Number(parts[0]) || 0).padStart(2, '0') + ':00';
-        takenMap[key] = s.adminId;
-        if (Number(s.adminId) === Number(userId)) myStarts.add(key);
+        const aid = Number(s.adminId) || 0;
+        takenMap[key] = aid;
+        if (!slotAdmins[key]) slotAdmins[key] = {};
+        if (aid) slotAdmins[key][aid] = 1;
+        if (aid === Number(userId)) myStarts.add(key);
+      }
+      for (const k of Object.keys(slotAdmins)) {
+        slotCounts[k] = Object.keys(slotAdmins[k]).length;
       }
       await setState(userId, 'pick_shift_slot', { channelKey, mode: 'daily' });
       const title = (DEFAULT_CHANNELS[channelKey] && DEFAULT_CHANNELS[channelKey].title) || channelKey;
@@ -6533,7 +6550,7 @@ if (data === 'ann_continue') {
             ((getWorkHoursConfig && getWorkHoursConfig().end) || '00:00') +
             '\n')) +
         (isOwner(userId) ? 'مالک: بدون سقف شیفت\n' : 'حداکثر ۳ شیفت\n') +
-        '🟢 خالی  ·  🔴 پر\n\n';
+        '🟢 خالی  ·  🟡 ۱/۲  ·  🔴 پر ۲/۲\nهر بازه حداکثر ۲ ادمین\n\n';
       if (occupied.length) {
         head += 'اشغال‌شده‌ها:\n';
         for (const s of occupied) {
@@ -6558,13 +6575,13 @@ if (data === 'ann_continue') {
           chat_id: cq.message.chat.id,
           message_id: cq.message.message_id,
           text: head,
-          reply_markup: sanitizeMarkup(shiftSlotsInline(channelKey, takenMap, myStarts, buildAvailableShiftSlots(), manageMode)),
+          reply_markup: sanitizeMarkup(shiftSlotsInline(channelKey, takenMap, myStarts, buildAvailableShiftSlots(), manageMode, slotCounts)),
         });
       } catch (_e) {
         await api.sendMessage({
           chat_id: cq.message.chat.id,
           text: head,
-          reply_markup: sanitizeMarkup(shiftSlotsInline(channelKey, takenMap, myStarts, buildAvailableShiftSlots(), manageMode)),
+          reply_markup: sanitizeMarkup(shiftSlotsInline(channelKey, takenMap, myStarts, buildAvailableShiftSlots(), manageMode, slotCounts)),
         });
       }
       return;
@@ -6664,22 +6681,21 @@ if (data === 'ann_continue') {
           });
           return;
         }
-        const slotTaken0 = await isChannelSlotTaken(channelKey, startHm, endHm, null);
-        if (slotTaken0 && Number(slotTaken0.adminId ?? slotTaken0.admin_id) !== Number(targetAdmin)) {
+        const slotFull0 = await isChannelSlotFull(channelKey, startHm, endHm, targetAdmin);
+        if (slotFull0) {
           await api.answerCallbackQuery({
             callback_query_id: cq.id,
-            text: 'این بازه در کانال قبلاً پر شده است.',
+            text: 'این بازه پر است (حداکثر ۲ ادمین).',
             show_alert: true,
           });
           return;
         }
         await clearState(userId);
-        // double-check right before insert
-        const slotTaken1 = await isChannelSlotTaken(channelKey, startHm, endHm, null);
-        if (slotTaken1 && Number(slotTaken1.adminId ?? slotTaken1.admin_id) !== Number(targetAdmin)) {
+        const slotFull1 = await isChannelSlotFull(channelKey, startHm, endHm, targetAdmin);
+        if (slotFull1) {
           await api.answerCallbackQuery({
             callback_query_id: cq.id,
-            text: 'این بازه همین الان پر شد.',
+            text: 'این بازه همین الان پر شد (حداکثر ۲ ادمین).',
             show_alert: true,
           });
           return;
@@ -6696,9 +6712,9 @@ if (data === 'ann_continue') {
             await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'تداخل با شیفت دیگر این ادمین', show_alert: true });
             return;
           }
-          const slotT = await isChannelSlotTaken(channelKey, startHm, endHm, null);
+          const slotT = await isChannelSlotFull(channelKey, startHm, endHm, targetAdmin);
           if (slotT) {
-            await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'بازه پر است', show_alert: true });
+            await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'بازه پر است (حداکثر ۲ ادمین)', show_alert: true });
             return;
           }
         }
@@ -6796,6 +6812,19 @@ if (data === 'ann_continue') {
         await refreshAllShiftBoards(channelKey, pdate);
         return;
       }
+      // سقف حداکثر ۲ ادمین روی یک بازه
+      try {
+        const full = await isChannelSlotFull(channelKey, startHm, endHm, userId);
+        if (full) {
+          await api.answerCallbackQuery({
+            callback_query_id: cq.id,
+            text: 'این بازه پر است (حداکثر ۲ ادمین).',
+            show_alert: true,
+          });
+          await refreshAllShiftBoards(channelKey, pdate);
+          return;
+        }
+      } catch (_eCap) {}
 
       let _modeForConflict = 'daily';
       try {
@@ -6944,11 +6973,11 @@ if (data === 'ann_continue') {
       let insertOk = false;
       try {
         // چک نهایی داخل قفل: کانال + تداخل ادمین بین همه کانال‌ها
-        const slotFinal = await isChannelSlotTaken(channelKey, startHm, endHm, null);
-        if (slotFinal) {
+        const slotFullFinal = await isChannelSlotFull(channelKey, startHm, endHm, userId);
+        if (slotFullFinal) {
           await api.answerCallbackQuery({
             callback_query_id: cq.id,
-            text: 'این بازه پر است یا همزمان گرفته شد.',
+            text: 'این بازه پر است (حداکثر ۲ ادمین).',
             show_alert: true,
           });
           return;

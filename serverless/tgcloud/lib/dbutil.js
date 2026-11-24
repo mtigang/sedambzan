@@ -2947,6 +2947,48 @@ export function filterPeriodShifts(rows, pdate) {
  * forAdminId: اگر داده شود فقط شیفت‌های همان ادمین مانع می‌شوند.
  * اگر forAdminId نباشد، برای سازگاری قدیمی null برمی‌گردد مگر خطای DB (دیگر slot سراسری قفل نیست).
  */
+/** حداکثر ادمین هم‌زمان روی یک بازهٔ یک‌ساعته در هر کانال */
+export const MAX_ADMINS_PER_SHIFT_SLOT = 2;
+
+/**
+ * تعداد ادمین یکتای فعال که با بازه [startHm,endHm] در کانال هم‌پوشانی دارند.
+ * excludeAdminId: این ادمین در شمارش نیاید (برای چک «آیا جا برای من هست»).
+ */
+export async function countChannelSlotAdmins(channelKey, startHm, endHm, excludeAdminId) {
+  try {
+    const rows =
+      (await db
+        .select()
+        .from(shifts)
+        .where(and(eq(shifts.channelKey, String(channelKey)), eq(shifts.status, 'active')))
+        .all()) || [];
+    const pdate = periodDateStr(tehranNow());
+    const seen = {};
+    const ex = excludeAdminId != null ? Number(excludeAdminId) : null;
+    for (const s of rows) {
+      const sd = String(s.shiftDate ?? s.shift_date ?? '');
+      if (sd === 'perm' || sd === 'permanent') continue;
+      if (sd !== String(pdate)) continue;
+      if (String(s.startHm) === String(s.endHm)) continue;
+      if (!shiftIntervalOverlaps(startHm, endHm, s.startHm || s.start_hm, s.endHm || s.end_hm)) continue;
+      const aid = Number(s.adminId ?? s.admin_id) || 0;
+      if (!aid) continue;
+      if (ex != null && aid === ex) continue;
+      seen[aid] = 1;
+    }
+    return Object.keys(seen).length;
+  } catch (e) {
+    console.error('countChannelSlotAdmins', e);
+    return MAX_ADMINS_PER_SHIFT_SLOT; // fail-closed
+  }
+}
+
+/** آیا ظرفیت بازه پر است؟ (بدون احتساب خود ادمین) */
+export async function isChannelSlotFull(channelKey, startHm, endHm, forAdminId) {
+  const n = await countChannelSlotAdmins(channelKey, startHm, endHm, forAdminId);
+  return n >= MAX_ADMINS_PER_SHIFT_SLOT;
+}
+
 export async function isChannelSlotTaken(channelKey, startHm, endHm, excludeShiftId, forAdminId) {
   try {
     const rows =
@@ -5103,13 +5145,14 @@ export async function checkReviewAccess(adminId, row) {
 export async function reserveMessageForPublish(msgId, reviewerId) {
   const id = Number(msgId);
   const rid = Number(reviewerId) || 0;
-  if (!id) return { ok: false, code: 'bad_id' };
+  if (!id || !rid) return { ok: false, code: 'bad_id' };
   try {
+    // فقط از pending → publishing با همین reviewer (اتمی در سطح WHERE)
     await db
       .update(messages)
       .set({
         status: 'publishing',
-        reviewedBy: rid || null,
+        reviewedBy: rid,
         reviewedAt: new Date(),
       })
       .where(and(eq(messages.id, id), eq(messages.status, 'pending')))
@@ -5121,7 +5164,8 @@ export async function reserveMessageForPublish(msgId, reviewerId) {
       return { ok: false, code: 'not_pending', row: row };
     }
     const holder = Number(row.reviewedBy ?? row.reviewed_by) || 0;
-    if (rid && holder && holder !== rid) {
+    // برنده فقط کسی است که reviewedBy اوست — holder خالی پذیرفته نیست
+    if (holder !== rid) {
       return { ok: false, code: 'other_holder', row: row, holder: holder };
     }
     return { ok: true, row: row };
@@ -5148,8 +5192,7 @@ export async function canCompletePublishing(msgId, reviewerId) {
     const holder = Number(row.reviewedBy ?? row.reviewed_by) || 0;
     if (isOwner(rid)) return { ok: true, row: row, holder: holder };
     if (holder && holder === rid) return { ok: true, row: row, holder: holder };
-    // بدون holder — اجازه به کسی که شیفت دارد نمی‌دهیم مگر مالک؛ برای ایمنی فقط holder یا owner
-    if (!holder) return { ok: true, row: row, holder: 0 };
+    // holder خالی یا متعلق به دیگری → رد (جلوگیری از انتشار دوم)
     return { ok: false, code: 'other_holder', row: row, holder: holder };
   } catch (e) {
     console.error('canCompletePublishing', e);
