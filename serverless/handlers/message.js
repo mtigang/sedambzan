@@ -2894,7 +2894,7 @@ let note =
                     : why === 'read_fail'
                       ? 'دیتابیس هنگام بررسی ادمین در دسترس نبود — دوباره تلاش کنید'
                       : why;
-            details.push('❌ ' + id + ' — ' + fa);
+            details.push('❌ ' + id + ' — ' + fa + ((res && res.detail) ? ' (' + String(res.detail).slice(0, 100) + ')' : ''));
           }
         } catch (e) {
           fail++;
@@ -3004,8 +3004,8 @@ let note =
                   ? 'خطا در ثبت دیتابیس — دوباره تلاش کنید'
                   : (res && res.reason) === 'read_fail'
                     ? 'خواندن دیتابیس ناموفق بود — دوباره تلاش کنید'
-                    : ((res && res.reason) || 'خطا') + ((res && res.detail) ? ' (' + res.detail + ')' : '')
-            ),
+                    : ((res && res.reason) || 'خطا')
+            ) + ((res && res.detail) ? ' (' + String(res.detail).slice(0, 100) + ')' : ''),
             reply_markup: await roleKb(userId),
           });
         }
@@ -4301,12 +4301,18 @@ let note =
             continue;
           }
           const removed = [];
+          const removeErrors = [];
           for (const ck of chans) {
             try {
-              await removeChannelAdmin(tid, ck);
-              removed.push((DEFAULT_CHANNELS[ck] && DEFAULT_CHANNELS[ck].title) || ck);
+              const result = await removeChannelAdmin(tid, ck);
+              if (result && result.ok) {
+                removed.push((DEFAULT_CHANNELS[ck] && DEFAULT_CHANNELS[ck].title) || ck);
+              } else {
+                removeErrors.push((DEFAULT_CHANNELS[ck] && DEFAULT_CHANNELS[ck].title) || ck);
+              }
             } catch (e) {
               console.error('bulk remove', tid, ck, e);
+              removeErrors.push((DEFAULT_CHANNELS[ck] && DEFAULT_CHANNELS[ck].title) || ck);
             }
           }
           let name = String(tid);
@@ -4317,8 +4323,8 @@ let note =
             input: line,
             id: tid,
             name: name,
-            ok: true,
-            detail: removed.join('، ') || '—',
+            ok: removeErrors.length === 0 && removed.length === chans.length,
+            detail: (removed.join('، ') || '—') + (removeErrors.length ? ' | ناموفق: ' + removeErrors.join('، ') : ''),
           });
         }
         const NL = String.fromCharCode(10);
