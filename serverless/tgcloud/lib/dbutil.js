@@ -1989,7 +1989,8 @@ export async function recoverAdminsFromHistory() {
   ];
 
   const dbOk = {};
-  for (const source of sources) {
+  // تا وقتی صف قبلی خالی نشده، منبع جدید نخوان؛ صف recovery بی‌نهایت بزرگ نشود.
+  if (state.pending.length < maxWrites) for (const source of sources) {
     if (state.done[source.name]) { dbOk[source.name] = 'done'; continue; }
     try {
       const rows = (await source.read(Number(state.cursors[source.name]) || 0)) || [];
@@ -2037,8 +2038,14 @@ export async function recoverAdminsFromHistory() {
   }
 
   state.complete = Object.values(state.done).every(Boolean) && state.pending.length === 0;
-  try { await settingSet(key, JSON.stringify(state)); }
-  catch (e) { errors.push('progress_write:' + String((e && e.message) || e).slice(0, 120)); }
+  try {
+    const serialized = JSON.stringify(state);
+    await settingSet(key, serialized);
+    const verify = await settingGet(key, '');
+    if (String(verify || '') !== serialized) errors.push('progress_write:verification_failed');
+  } catch (e) {
+    errors.push('progress_write:' + String((e && e.message) || e).slice(0, 120));
+  }
   const hasMore = !state.complete;
   return {
     ok: errors.length === 0 && state.stats.failed === 0,
