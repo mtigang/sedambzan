@@ -1,4 +1,4 @@
-import { table, integer, text, sql } from 'sdk/db';
+import { table, integer, text, sql, index } from 'sdk/db';
 
 export const users = table('users', {
   userId: integer('user_id').primaryKey(),
@@ -10,14 +10,19 @@ export const users = table('users', {
   started: integer('started').notNull().default(1),
   createdAt: integer('created_at', { mode: 'timestamp' }).default(sql`(unixepoch())`),
   lastSeen: integer('last_seen', { mode: 'timestamp' }).default(sql`(unixepoch())`),
-});
+}, (t) => ({
+  roleUserIdIdx: index('idx_users_role_user_id').on(t.role, t.userId),
+}));
 
 /** ادمین هر کانال جدا */
 export const channelAdmins = table('channel_admins', {
   id: integer('id').primaryKey({ autoIncrement: true }),
   userId: integer('user_id').notNull(),
   channelKey: text('channel_key').notNull(),
-});
+}, (t) => ({
+  channelUserIdIdx: index('idx_channel_admins_channel_user_id').on(t.channelKey, t.id, t.userId),
+  userChannelIdx: index('idx_channel_admins_user_channel').on(t.userId, t.channelKey),
+}));
 
 /** تنظیمات هر کانال */
 export const channels = table('channels', {
@@ -38,7 +43,10 @@ export const shifts = table('shifts', {
   startHm: text('start_hm').notNull(), // HH:MM
   endHm: text('end_hm').notNull(),
   status: text('status').notNull().default('active'), // active | cancelled
-});
+}, (t) => ({
+  adminChannelStatusIdx: index('idx_shifts_admin_channel_status').on(t.adminId, t.channelKey, t.status),
+  channelIdIdx: index('idx_shifts_channel_id').on(t.channelKey, t.id),
+}));
 
 export const messages = table('messages', {
   id: integer('id').primaryKey({ autoIncrement: true }),
@@ -50,7 +58,9 @@ export const messages = table('messages', {
   reviewedBy: integer('reviewed_by'),
   submittedAt: integer('submitted_at', { mode: 'timestamp' }).default(sql`(unixepoch())`),
   reviewedAt: integer('reviewed_at', { mode: 'timestamp' }),
-});
+}, (t) => ({
+  reviewerChannelIdIdx: index('idx_messages_reviewer_channel_id').on(t.reviewedBy, t.channelKey, t.id),
+}));
 
 export const feedback = table('feedback', {
   id: integer('id').primaryKey({ autoIncrement: true }),
@@ -73,7 +83,9 @@ export const subLeaders = table('sub_leaders', {
   status: text('status').notNull().default('active'), // active | inactive
   createdBy: integer('created_by'),
   createdAt: integer('created_at', { mode: 'timestamp' }).default(sql`(unixepoch())`),
-});
+}, (t) => ({
+  statusChannelUserIdx: index('idx_sub_leaders_status_channel_user').on(t.status, t.channelKey, t.userId),
+}));
 
 
 /** تنظیمات دریافت پیام ناشناس */
