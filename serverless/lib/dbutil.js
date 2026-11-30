@@ -2278,11 +2278,15 @@ export async function buildAdminStatsPayload(day, channelScope) {
     allSh = [];
   }
 
-  let caRows = [];
-  try {
-    caRows = (await db.select().from(channelAdmins).all()) || [];
-  } catch (_e) {
-    caRows = [];
+  const caRowsByChannel = Object.create(null);
+  for (const key of scopeKeys) {
+    try {
+      caRowsByChannel[key] = (await db.select().from(channelAdmins)
+        .where(eq(channelAdmins.channelKey, String(key))).limit(500).all()) || [];
+    } catch (e) {
+      console.error('buildAdminStatsPayload channelAdmins', key, e);
+      caRowsByChannel[key] = null;
+    }
   }
 
   // فقط پیام‌های بررسی‌شده همان روز (تقویم تهران)
@@ -2299,6 +2303,7 @@ export async function buildAdminStatsPayload(day, channelScope) {
     if (!conf) continue;
 
     const validAdminIds = {};
+    const caRows = caRowsByChannel[key] || [];
     for (const ca of caRows) {
       if (String(ca.channelKey || ca.channel_key) !== key) continue;
       const aid = Number(ca.userId || ca.user_id);
@@ -2604,14 +2609,17 @@ export async function getStatsDashboardText() {
 
   let adminUnique = 0;
   try {
-    const ar = (await db.select().from(channelAdmins).all()) || [];
-    const set = {};
-    for (const a of ar) {
-      const id = Number(a.userId ?? a.user_id);
-      if (id) set[id] = 1;
+    const set = Object.create(null);
+    for (const key of Object.keys(DEFAULT_CHANNELS || {})) {
+      const rows = (await db.select({ userId: channelAdmins.userId }).from(channelAdmins)
+        .where(eq(channelAdmins.channelKey, String(key))).limit(500).all()) || [];
+      for (const row of rows) {
+        const id = Number(row.userId ?? row.user_id);
+        if (id) set[id] = true;
+      }
     }
     adminUnique = Object.keys(set).length;
-  } catch (_e) {}
+  } catch (e) { console.error('stats adminUnique', e); }
 
   let shToday = 0;
   try {
@@ -5486,11 +5494,15 @@ export async function buildDataAnalysisReport(scope, period, mode) {
     console.error('da shifts', e);
   }
 
-  let allAdmins = [];
-  try {
-    allAdmins = (await db.select().from(channelAdmins).all()) || [];
-  } catch (e) {
-    console.error('da admins', e);
+  const allAdminsByChannel = Object.create(null);
+  for (const key of channelKeys) {
+    try {
+      allAdminsByChannel[key] = (await db.select().from(channelAdmins)
+        .where(eq(channelAdmins.channelKey, String(key))).limit(500).all()) || [];
+    } catch (e) {
+      console.error('da admins', key, e);
+      allAdminsByChannel[key] = [];
+    }
   }
 
   let allMsg = [];
@@ -5520,7 +5532,7 @@ export async function buildDataAnalysisReport(scope, period, mode) {
   // ادمین‌های معتبر فقط از جدول channel_admins
   const validAdminByCh = {};
   const validAdminAll = {};
-  for (const a of allAdmins) {
+  for (const key of channelKeys) for (const a of (allAdminsByChannel[key] || [])) {
     const ck = String(a.channelKey || a.channel_key || '');
     const uid = Number(a.userId != null ? a.userId : a.user_id);
     if (!uid || !scopeSet[ck]) continue;
