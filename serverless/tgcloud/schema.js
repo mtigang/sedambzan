@@ -45,7 +45,9 @@ export const shifts = table('shifts', {
   status: text('status').notNull().default('active'), // active | cancelled
 }, (t) => ({
   adminChannelStatusIdx: index('idx_shifts_admin_channel_status').on(t.adminId, t.channelKey, t.status),
+  adminStatusIdIdx: index('idx_shifts_admin_status_id').on(t.adminId, t.status, t.id),
   channelIdIdx: index('idx_shifts_channel_id').on(t.channelKey, t.id),
+  channelStatusIdIdx: index('idx_shifts_channel_status_id').on(t.channelKey, t.status, t.id),
 }));
 
 export const messages = table('messages', {
