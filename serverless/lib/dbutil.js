@@ -191,13 +191,7 @@ export async function loadUserMessagesPage(userId, limit, opts) {
     opts && opts.beforeId != null && Number.isFinite(Number(opts.beforeId))
       ? Number(opts.beforeId)
       : null;
-  // دامنه اسکن گسترده‌تر ولی محدود — جلوگیری از timeout
-  const maxScan = Math.max(1200, Math.min(Number((opts && opts.maxScan) || 6000), 12000));
-  const batchSize = 400;
-  const maxRounds = Math.min(
-    Number((opts && opts.maxRounds) || Math.ceil(maxScan / batchSize)),
-    Math.ceil(maxScan / batchSize)
-  );
+  // بدون fallback به اسکن کل جدول؛ ایندکس user_id مسیر اصلی است.
   const out = [];
   const seen = Object.create(null);
   let indexTotal = 0;
