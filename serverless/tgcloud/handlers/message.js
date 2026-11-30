@@ -2853,9 +2853,9 @@ let note =
           if (res && res.ok) {
             ok++;
             details.push(
-              '✅ ' +
-                id +
-                (res.reason === 'already' || res.reason === 'added_or_exists' ? ' (ثبت/موجود)' : '')
+              '✅ ' + id +
+                (res.reason === 'already' || res.reason === 'added_or_exists' ? ' (از قبل موجود)' : ' (ثبت شد)') +
+                (res.warning ? ' — هشدار: بروزرسانی نقش کاربر ناموفق بود' : '')
             );
           } else {
             fail++;
@@ -2881,7 +2881,7 @@ let note =
       await api.sendMessage({
         chat_id: chatId,
         text:
-          'نتیجه افزودن ادمین «'
+          'نتیجه افزودن ادمین «' +
           ((DEFAULT_CHANNELS[chKey] && DEFAULT_CHANNELS[chKey].title) || chKey) +
           '»\n✅ ' +
           ok +
