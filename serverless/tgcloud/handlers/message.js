@@ -2809,19 +2809,15 @@ let note =
           return;
         }
         let pageData = null;
-        let listErr = null;
         try {
           pageData = await listAdminsByChannelPage(entry.key, 0);
         } catch (eList) {
-          listErr = eList;
           console.error('listAdminsByChannelPage', eList);
-        }
-        if (listErr) {
           await api.sendMessage({
             chat_id: chatId,
             text:
               '⚠️ خطا در خواندن لیست ادمین «' + entry.title + '»\n' +
-              String((listErr && listErr.message) || listErr).slice(0, 200) +
+              String((eList && eList.message) || eList).slice(0, 200) +
               '\nاین خطا به معنی خالی بودن لیست نیست؛ عملیات متوقف شد.',
             reply_markup: await roleKb(userId),
           });
@@ -2838,76 +2834,6 @@ let note =
               ? '\nبرای دیدن بقیه از دکمه بعدی استفاده کنید.'
               : '\nاین کانال در جدول ادمین‌ها خالی است. برای بازیابی، گزینه «♻️ بازیابی ادمین‌ها از تاریخچه» را جداگانه اجرا کنید.'),
           reply_markup: sanitizeMarkup(adminListInline(ads, entry.key, 0, pageData.hasNext)),
-        });
-      } catch (e) {
-        console.error('admin list', e);
-        await api.sendMessage({
-          chat_id: chatId,
-          text: 'خطا در لیست ادمین: ' + (e && e.message ? e.message : String(e)),
-          reply_markup: ownerKeyboard(),
-        });
-      }
-      return;
-    }
-
-
-      try {
-        const title = text.replace('ادمین‌های ', '').trim();
-        const entry = Object.values(DEFAULT_CHANNELS).find((c) => c.title === title);
-        if (!entry) {
-          await api.sendMessage({
-            chat_id: chatId,
-            text: 'کانال پیدا نشد: ' + title,
-            reply_markup: ownerKeyboard(),
-          });
-          return;
-        }
-        try {
-          await syncAdminsFromGroup(entry.key);
-        } catch (e) {
-          console.error('sync before list', e);
-        }
-                let ads = [];
-        let listErr = null;
-        try {
-          ads = await listAdminsByChannel(entry.key);
-        } catch (eList) {
-          listErr = eList;
-          console.error('listAdminsByChannel', eList);
-        }
-        if ((!ads || !ads.length) && !listErr) {
-          try {
-            await recoverAdminsFromHistory();
-            ads = await listAdminsByChannel(entry.key);
-          } catch (eR) {
-            listErr = eR;
-            console.error('recover+list', eR);
-          }
-        }
-        if (listErr) {
-          await api.sendMessage({
-            chat_id: chatId,
-            text:
-              '⚠️ خطا در خواندن لیست ادمین «' +
-              entry.title +
-              '»\n' +
-              String((listErr && listErr.message) || listErr).slice(0, 200) +
-              '\nاین به‌معنای خالی بودن واقعی نیست — دیتابیس در دسترس نبود.',
-            reply_markup: await roleKb(userId),
-          });
-          return;
-        }
-        await api.sendMessage({
-          chat_id: chatId,
-          text:
-            '👮 ادمین‌های «' +
-            entry.title +
-            '»\nتعداد: ' +
-            ads.length +
-            (ads.length
-              ? '\nروی اسم بزنید تا پیوی باز شود.'
-              : '\n(خالی — «♻️ بازیابی ادمین‌ها از تاریخچه» یا افزودن دستی با آیدی عددی)'),
-reply_markup: sanitizeMarkup(adminListInline(ads, entry.key)),
         });
       } catch (e) {
         console.error('admin list', e);
