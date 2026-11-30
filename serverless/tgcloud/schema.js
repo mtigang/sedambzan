@@ -48,6 +48,8 @@ export const shifts = table('shifts', {
   adminStatusIdIdx: index('idx_shifts_admin_status_id').on(t.adminId, t.status, t.id),
   channelIdIdx: index('idx_shifts_channel_id').on(t.channelKey, t.id),
   channelStatusIdIdx: index('idx_shifts_channel_status_id').on(t.channelKey, t.status, t.id),
+  channelDateStatusIdIdx: index('idx_shifts_channel_date_status_id').on(t.channelKey, t.shiftDate, t.status, t.id),
+  adminDateStatusIdIdx: index('idx_shifts_admin_date_status_id').on(t.adminId, t.shiftDate, t.status, t.id),
 }));
 
 export const messages = table('messages', {
@@ -62,6 +64,12 @@ export const messages = table('messages', {
   reviewedAt: integer('reviewed_at', { mode: 'timestamp' }),
 }, (t) => ({
   reviewerChannelIdIdx: index('idx_messages_reviewer_channel_id').on(t.reviewedBy, t.channelKey, t.id),
+  userIdIdIdx: index('idx_messages_user_id_id').on(t.userId, t.id),
+  channelStatusIdIdx: index('idx_messages_channel_status_id').on(t.channelKey, t.status, t.id),
+  channelIdIdx: index('idx_messages_channel_id').on(t.channelKey, t.id),
+  statusIdIdx: index('idx_messages_status_id').on(t.status, t.id),
+  submittedAtIdIdx: index('idx_messages_submitted_at_id').on(t.submittedAt, t.id),
+  reviewedAtIdIdx: index('idx_messages_reviewed_at_id').on(t.reviewedAt, t.id),
 }));
 
 export const feedback = table('feedback', {
@@ -71,8 +79,7 @@ export const feedback = table('feedback', {
   status: text('status').notNull().default('open'),
   ownerReply: text('owner_reply'),
   createdAt: integer('created_at', { mode: 'timestamp' }).default(sql`(unixepoch())`),
-});
-
+}, (t) => ({ statusIdIdx: index('idx_feedback_status_id').on(t.status, t.id) }));
 export const settings = table('settings', {
   key: text('key').primaryKey(),
   value: text('value'),

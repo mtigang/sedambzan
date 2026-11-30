@@ -303,85 +303,9 @@ export async function loadUserMessagesPage(userId, limit, opts) {
     return { rows: rows, hasMore: true, indexTotal: indexTotal };
   }
 
-  let cursor =
-    beforeId != null && Number.isFinite(beforeId)
-      ? beforeId
-      : out.length
-        ? Math.min.apply(
-            null,
-            out.map(function (r) {
-              return Number(r.id);
-            })
-          )
-        : Number.MAX_SAFE_INTEGER;
+  const rows = out.sort((a, b) => Number(b.id) - Number(a.id)).slice(0, lim);
+  return { rows, hasMore: rows.length >= lim, indexTotal };
 
-  for (let round = 0; round < maxRounds && out.length < lim; round++) {
-    let batch = [];
-    try {
-      if (cursor < Number.MAX_SAFE_INTEGER) {
-        batch =
-          (await db
-            .select({
-              id: messages.id,
-              userId: messages.userId,
-              status: messages.status,
-              content: messages.content,
-              channelKey: messages.channelKey,
-              submittedAt: messages.submittedAt,
-              reviewedAt: messages.reviewedAt,
-              reviewedBy: messages.reviewedBy,
-              rejectReason: messages.rejectReason,
-            })
-            .from(messages)
-            .where(sql`${messages.id} < ${cursor}`)
-            .orderBy(desc(messages.id))
-            .limit(batchSize)
-            .all()) || [];
-      } else {
-        batch =
-          (await db
-            .select({
-              id: messages.id,
-              userId: messages.userId,
-              status: messages.status,
-              content: messages.content,
-              channelKey: messages.channelKey,
-              submittedAt: messages.submittedAt,
-              reviewedAt: messages.reviewedAt,
-              reviewedBy: messages.reviewedBy,
-              rejectReason: messages.rejectReason,
-            })
-            .from(messages)
-            .orderBy(desc(messages.id))
-            .limit(batchSize)
-            .all()) || [];
-      }
-    } catch (e) {
-      console.error('loadUserMessagesPage batch', round, e);
-      break;
-    }
-    if (!batch.length) break;
-    for (const row of batch) {
-      const id = Number(row.id);
-      if (id < cursor) cursor = id;
-      if (Number(row.userId ?? row.user_id) !== uid) continue;
-      if (seen[id]) continue;
-      seen[id] = 1;
-      out.push(row);
-      if (out.length >= lim) break;
-    }
-    const lastId = Number(batch[batch.length - 1].id);
-    if (!Number.isFinite(lastId) || lastId <= 1) break;
-    cursor = lastId;
-    if (batch.length < batchSize) break;
-  }
-
-  const rows = out
-    .sort(function (a, b) {
-      return Number(b.id) - Number(a.id);
-    })
-    .slice(0, lim);
-  return { rows: rows, hasMore: rows.length >= lim, indexTotal: indexTotal };
 }
 
 /** سازگاری با فراخوانی‌های قدیمی — فقط آرایه ردیف‌ها */
@@ -395,7 +319,7 @@ export async function estimateQueueAhead(channelKey, msgId, maxScan) {
   const ck = String(channelKey || '');
   const mid = Number(msgId);
   if (!ck || !Number.isFinite(mid)) return { ahead: 0, scanned: 0, totalPendingSeen: 0 };
-  const scan = Math.max(1000, Math.min(Number(maxScan) || 12000, 20000));
+  const scan = Math.max(100, Math.min(Number(maxScan) || 500, 500));
   let ahead = 0;
   let totalPendingSeen = 0;
   try {
@@ -426,7 +350,7 @@ export async function estimateQueueAhead(channelKey, msgId, maxScan) {
 }
 
 export async function countRecentByStatus(maxScan) {
-  const scan = Math.max(500, Math.min(Number(maxScan) || 12000, 20000));
+  const scan = Math.max(100, Math.min(Number(maxScan) || 500, 500));
   const byCh = Object.create(null);
   let pe = 0, ap = 0, rj = 0, other = 0;
   try {
@@ -2413,317 +2337,100 @@ export async function buildAdminStatsPayload(day, channelScope) {
 }
 
 export async function getStatsDashboardText() {
-  const _nl = String.fromCharCode(10);
+  const nl = String.fromCharCode(10);
+  const channelList = Object.values(DEFAULT_CHANNELS || {});
+  let snapshot = null, state = null, dbError = '';
+  try { const raw = await settingGet('stats_snapshot_v2', ''); if (raw) snapshot = JSON.parse(String(raw)); }
+  catch (e) { dbError = String(e && e.message || e); }
+  try { const raw = await settingGet('stats_rebuild_v2', ''); if (raw) state = JSON.parse(String(raw)); }
+  catch (e) { dbError = dbError || String(e && e.message || e); }
 
-  async function countAll() {
+  const fresh = snapshot && Number(snapshot.at) && Date.now() - Number(snapshot.at) < 300000;
+  if (!fresh) {
+    if (!state || state.version !== 2 || state.complete) {
+      state = { version: 2, cursor: 0, total: 0, pe: 0, ap: 0, rj: 0, byCh: {}, complete: false };
+      for (const c of channelList) state.byCh[c.key] = { total: 0, pe: 0, ap: 0, rj: 0 };
+    }
     try {
-      const rows = (await db.select({ n: sql`count(*)` }).from(messages).all()) || [];
-      return Number((rows[0] && (rows[0].n != null ? rows[0].n : Object.values(rows[0])[0])) || 0);
-    } catch (e) {
-      console.error('stats total', e);
-      return 0;
-    }
-  }
-
-  async function countWhereStatus(st) {
-    try {
-      const rows =
-        (await db.select({ n: sql`count(*)` }).from(messages).where(eq(messages.status, st)).all()) || [];
-      return Number((rows[0] && (rows[0].n != null ? rows[0].n : Object.values(rows[0])[0])) || 0);
-    } catch (e) {
-      console.error('stats countWhere', st, e);
-      return null;
-    }
-  }
-
-  /** اسکن تکه‌ای دقیق status+channel — بدون sample و بدون مقیاس تقریبی */
-  async function rebuildCountersChunked() {
-    let pe = 0,
-      ap = 0,
-      rj = 0,
-      other = 0,
-      total = 0;
-    const byCh = {};
-    for (const c of Object.values(DEFAULT_CHANNELS || {})) {
-      byCh[c.key] = { total: 0, pe: 0, ap: 0, rj: 0, title: c.title };
-    }
-    let cursor = 0;
-    const BATCH = 3000;
-    for (let round = 0; round < 80; round++) {
-      let rows = [];
-      try {
-        rows =
-          (await db
-            .select({
-              id: messages.id,
-              status: messages.status,
-              channelKey: messages.channelKey,
-            })
-            .from(messages)
-            .where(sql`${messages.id} > ${cursor}`)
-            .orderBy(asc(messages.id))
-            .limit(BATCH)
-            .all()) || [];
-      } catch (e1) {
-        try {
-          // fallback بدون where id — فقط اگر جدول کوچک/متوسط
-          rows =
-            (await db
-              .select({
-                id: messages.id,
-                status: messages.status,
-                channelKey: messages.channelKey,
-              })
-              .from(messages)
-              .orderBy(asc(messages.id))
-              .limit(BATCH)
-              .offset(cursor)
-              .all()) || [];
-        } catch (e2) {
-          console.error('rebuildCounters chunk', e1, e2);
-          break;
+      const rows = await db.select({ id: messages.id, status: messages.status, channelKey: messages.channelKey })
+        .from(messages).where(gt(messages.id, Number(state.cursor) || 0))
+        .orderBy(asc(messages.id)).limit(250).all();
+      for (const r of rows || []) {
+        state.cursor = Math.max(Number(state.cursor) || 0, Number(r.id) || 0);
+        state.total++;
+        const st = String(r.status || ''), rawKey = String(r.channelKey ?? r.channel_key ?? '');
+        const ck = normalizeChannelKey(rawKey) || rawKey;
+        if (st === 'pending' || st === 'publishing') state.pe++;
+        else if (st === 'approved') state.ap++;
+        else if (st === 'rejected') state.rj++;
+        if (state.byCh[ck]) {
+          state.byCh[ck].total++;
+          if (st === 'pending' || st === 'publishing') state.byCh[ck].pe++;
+          else if (st === 'approved') state.byCh[ck].ap++;
+          else if (st === 'rejected') state.byCh[ck].rj++;
         }
       }
-      if (!rows.length) break;
-      for (const r of rows) {
-        const id = Number(r.id) || 0;
-        if (id > cursor) cursor = id;
-        total++;
-        const st = String(r.status || '');
-        const ck = String((r.channelKey ?? r.channel_key) || '');
-        const nk = normalizeChannelKey(ck) || ck;
-        if (st === 'pending' || st === 'publishing') pe++;
-        else if (st === 'approved') ap++;
-        else if (st === 'rejected') rj++;
-        else other++;
-        if (byCh[nk]) {
-          byCh[nk].total++;
-          if (st === 'pending' || st === 'publishing') byCh[nk].pe++;
-          else if (st === 'approved') byCh[nk].ap++;
-          else if (st === 'rejected') byCh[nk].rj++;
-        }
+      if (!rows || rows.length < 250) state.complete = true;
+      await settingSet('stats_rebuild_v2', JSON.stringify(state));
+      if (state.complete) {
+        snapshot = { version: 2, at: Date.now(), total: state.total, pe: state.pe, ap: state.ap, rj: state.rj, byCh: state.byCh };
+        await settingSet('stats_snapshot_v2', JSON.stringify(snapshot));
       }
-      if (rows.length < BATCH) break;
-    }
-    const payload = {
-      pe: pe,
-      ap: ap,
-      rj: rj,
-      other: other,
-      total: total,
-      byCh: byCh,
-      at: Date.now(),
-    };
-    try {
-      await settingSet('stats_counters_v1', JSON.stringify(payload));
-    } catch (_e) {}
-    return payload;
+    } catch (e) { dbError = String(e && e.message || e); }
   }
 
-  async function loadCounters() {
-    try {
-      const raw = await settingGet('stats_counters_v1', '');
-      if (raw) {
-        const o = JSON.parse(raw);
-        if (o && typeof o.pe === 'number' && o.at && Date.now() - Number(o.at) < 90 * 1000) {
-          return o;
-        }
-      }
-    } catch (_e) {}
-    return await rebuildCountersChunked();
-  }
-
-  const totalExact = await countAll();
-  let peExact = await countWhereStatus('pending');
-  let pubExact = await countWhereStatus('publishing');
-
-  let counters = null;
+  let todayNew = 0, todayPe = 0, todayAp = 0, todayRj = 0, sampleLen = 0;
   try {
-    counters = await loadCounters();
-  } catch (e) {
-    console.error('stats counters', e);
-  }
-
-  let pe = 0,
-    ap = 0,
-    rj = 0;
-  let accurate = false;
-  let methodNote = '';
-  const byCh = {};
-  for (const c of Object.values(DEFAULT_CHANNELS || {})) {
-    byCh[c.key] = { total: 0, pe: 0, ap: 0, rj: 0, title: c.title };
-  }
-
-  if (counters && typeof counters.pe === 'number') {
-    pe = Number(counters.pe) || 0;
-    ap = Number(counters.ap) || 0;
-    rj = Number(counters.rj) || 0;
-    accurate = true;
-    methodNote = 'اسکن تکه‌ای کامل جدول (کش ≤۹۰ث)';
-    if (counters.byCh) {
-      for (const k of Object.keys(counters.byCh)) {
-        if (byCh[k]) byCh[k] = Object.assign({ title: byCh[k].title }, counters.byCh[k]);
-      }
-    }
-  }
-
-  // صف: ترجیح count زنده (کوچک و دقیق‌تر از کش)
-  if (peExact != null) {
-    pe = Number(peExact) + Number(pubExact || 0);
-  }
-
-  // اگر totalExact با counters فاصله زیاد دارد → rebuild اجباری
-  if (
-    counters &&
-    totalExact > 0 &&
-    Math.abs(Number(counters.total || 0) - totalExact) > Math.max(50, totalExact * 0.02)
-  ) {
-    try {
-      counters = await rebuildCountersChunked();
-      pe = peExact != null ? Number(peExact) + Number(pubExact || 0) : Number(counters.pe) || 0;
-      ap = Number(counters.ap) || 0;
-      rj = Number(counters.rj) || 0;
-      accurate = true;
-      methodNote = 'اسکن تکه‌ای مجدد (عدم تطابق total)';
-      if (counters.byCh) {
-        for (const k of Object.keys(counters.byCh)) {
-          if (byCh[k]) byCh[k] = Object.assign({ title: byCh[k].title }, counters.byCh[k]);
-        }
-      }
-    } catch (_e) {}
-  }
-
-  const total = totalExact || (counters && counters.total) || pe + ap + rj;
-
-  let userCount = 0;
-  try {
-    const ur = (await db.select({ n: sql`count(*)` }).from(users).all()) || [];
-    userCount = Number((ur[0] && (ur[0].n != null ? ur[0].n : Object.values(ur[0])[0])) || 0);
-  } catch (_e) {}
-
-  let adminUnique = 0;
-  try {
-    const set = Object.create(null);
-    for (const key of Object.keys(DEFAULT_CHANNELS || {})) {
-      const rows = (await db.select({ userId: channelAdmins.userId }).from(channelAdmins)
-        .where(eq(channelAdmins.channelKey, String(key))).limit(500).all()) || [];
-      for (const row of rows) {
-        const id = Number(row.userId ?? row.user_id);
-        if (id) set[id] = true;
-      }
-    }
-    adminUnique = Object.keys(set).length;
-  } catch (e) { console.error('stats adminUnique', e); }
-
-  let shToday = 0;
-  try {
-    const now = tehranNow();
-    const pdate = periodDateStr(now);
-    const sh = (await db.select().from(shifts).limit(800).all()) || [];
-    shToday = sh.filter(function (s) {
-      if (String(s.status) !== 'active') return false;
-      const sd = String(s.shiftDate ?? s.shift_date ?? '');
-      return sd === String(now.date) || sd === String(pdate);
-    }).length;
-  } catch (_e) {}
-
-  // امروز از نمونه محدود (فقط بخش ۲)
-  let todayPe = 0,
-    todayAp = 0,
-    todayRj = 0,
-    todayNew = 0;
-  let sampleLen = 0;
-  try {
+    const sample = await db.select({ status: messages.status, submittedAt: messages.submittedAt, reviewedAt: messages.reviewedAt })
+      .from(messages).orderBy(desc(messages.id)).limit(300).all();
+    sampleLen = (sample || []).length;
     const today = tehranNow().date;
-    const sample =
-      (await db
-        .select({
-          status: messages.status,
-          submittedAt: messages.submittedAt,
-          reviewedAt: messages.reviewedAt,
-        })
-        .from(messages)
-        .orderBy(desc(messages.id))
-        .limit(12000)
-        .all()) || [];
-    sampleLen = sample.length;
-    for (const m of sample) {
-      const subD = tehranDateOfTs(m.submittedAt);
-      const revD = tehranDateOfTs(m.reviewedAt);
-      if (subD === today) {
-        todayNew++;
-        if (String(m.status) === 'pending' || String(m.status) === 'publishing') todayPe++;
-      }
-      if (revD === today) {
-        const st = String(m.status || '');
-        if (st === 'approved') todayAp++;
-        else if (st === 'rejected') todayRj++;
-      }
+    for (const m of sample || []) {
+      if (tehranDateOfTs(m.submittedAt) === today) { todayNew++; if (m.status === 'pending' || m.status === 'publishing') todayPe++; }
+      if (tehranDateOfTs(m.reviewedAt) === today) { if (m.status === 'approved') todayAp++; if (m.status === 'rejected') todayRj++; }
     }
-  } catch (_e) {}
+  } catch (e) { dbError = dbError || String(e && e.message || e); }
 
-  let by = '';
-  for (const c of Object.values(DEFAULT_CHANNELS || {})) {
-    const b = byCh[c.key] || { total: 0, pe: 0, ap: 0, rj: 0 };
-    by +=
-      '• ' + c.title + ': ' + b.total + ' (🟡' + b.pe + ' 🟢' + b.ap + ' 🔴' + b.rj + ')' + _nl;
+  let admins = null, shiftsToday = null;
+  try {
+    const seen = Object.create(null);
+    for (const c of channelList) {
+      const rows = await db.select({ userId: channelAdmins.userId }).from(channelAdmins)
+        .where(eq(channelAdmins.channelKey, String(c.key))).limit(500).all();
+      for (const r of rows || []) { const id = Number(r.userId ?? r.user_id); if (id) seen[id] = true; }
+    }
+    admins = Object.keys(seen).length;
+  } catch (e) { dbError = dbError || String(e && e.message || e); }
+  try {
+    const day = String(tehranNow().date || '');
+    const rows = await db.select({ id: shifts.id }).from(shifts)
+      .where(and(eq(shifts.shiftDate, day), eq(shifts.status, 'active'))).limit(100).all();
+    shiftsToday = (rows || []).length;
+  } catch (e) { dbError = dbError || String(e && e.message || e); }
+
+  const complete = snapshot && snapshot.version === 2;
+  let channelText = '';
+  for (const c of channelList) {
+    const v = complete && snapshot.byCh[c.key] ? snapshot.byCh[c.key] : { total: '—', pe: '—', ap: '—', rj: '—' };
+    channelText += '• ' + c.title + ': ' + v.total + ' (🟡' + v.pe + ' 🟢' + v.ap + ' 🔴' + v.rj + ')' + nl;
   }
-
-  let text =
-    '📊 داشبورد آماری' +
-    _nl +
-    _nl +
-    '① از اول تا الان' +
-    _nl +
-    '• کل پیام‌ها: ' +
-    total +
-    _nl +
-    '• در انتظار: ' +
-    pe +
-    _nl +
-    '• تأیید شده: ' +
-    ap +
-    _nl +
-    '• رد شده: ' +
-    rj +
-    _nl +
-    '• کاربران: ' +
-    userCount +
-    _nl +
-    '• ادمین‌های یکتا: ' +
-    adminUnique +
-    _nl +
-    _nl +
-    '② امروز (تهران) از نمونه ' +
-    sampleLen +
-    ' اخیر:' +
-    _nl +
-    '• جدید امروز: ' +
-    todayNew +
-    _nl +
-    '• صف امروز: ' +
-    todayPe +
-    _nl +
-    '• تأیید امروز: ' +
-    todayAp +
-    _nl +
-    '• رد امروز: ' +
-    todayRj +
-    _nl +
-    '• شیفت فعال امروز: ' +
-    shToday +
-    _nl +
-    _nl +
-    '📺 تفکیک کانال:' +
-    _nl +
-    by +
-    _nl +
-    (accurate
-      ? '✅ ' + (methodNote || 'شمارش دقیق') + '.'
-      : 'ℹ️ ' + (methodNote || 'شمارش ناقص') + '.') +
-    _nl;
-
-  return text;
+  const progressText = state && !state.complete
+    ? '⏳ بازسازی مرحله‌ای: ' + state.total + ' ردیف؛ با بازکردن دوباره آمار ادامه می‌یابد.'
+    : (complete ? '✅ تصویر آمار ذخیره شده (حداکثر ۵ دقیقه قبل).' : '⏳ تصویر کامل آمار هنوز آماده نیست.');
+  return '📊 داشبورد آماری' + nl + nl +
+    '① از اول تا الان' + nl +
+    '• کل پیام‌ها: ' + (complete ? snapshot.total : '—') + nl +
+    '• در انتظار: ' + (complete ? snapshot.pe : '—') + nl +
+    '• تأیید شده: ' + (complete ? snapshot.ap : '—') + nl +
+    '• رد شده: ' + (complete ? snapshot.rj : '—') + nl +
+    '• کاربران: —' + nl +
+    '• ادمین‌های یکتا: ' + (admins == null ? 'نامشخص' : admins) + nl + nl +
+    '② امروز (تهران) از نمونه ' + sampleLen + ' اخیر:' + nl +
+    '• جدید امروز: ' + todayNew + nl + '• صف امروز: ' + todayPe + nl +
+    '• تأیید امروز: ' + todayAp + nl + '• رد امروز: ' + todayRj + nl +
+    '• شیفت فعال امروز: ' + (shiftsToday == null ? 'نامشخص' : shiftsToday) + nl + nl +
+    '📺 تفکیک کانال:' + nl + channelText + nl + progressText +
+    (dbError ? nl + '⚠️ خطای دیتابیس: ' + dbError.slice(0, 140) : '');
 }
 
 export async function checkInactiveShiftAndCancel(channelKey, opts) {
