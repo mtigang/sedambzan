@@ -2867,25 +2867,28 @@ let note =
                   ? 'آیدی یا کانال نامعتبر'
                   : why === 'insert_fail'
                     ? 'خطا در ثبت دیتابیس — دوباره تلاش کنید'
-                    : why;
-            details.push('❌ ' + id + ' — ' + fa);
+                    : why === 'read_fail'
+                      ? 'خواندن دیتابیس ناموفق بود — دوباره تلاش کنید'
+                      : why;
+            details.push('❌ ' + id + ' — ' + fa + ((res && res.detail) ? ' (' + String(res.detail).slice(0, 100) + ')' : ''));
           }
         } catch (e) {
           fail++;
           details.push('❌ ' + id + ' — ' + String((e && e.message) || e).slice(0, 60));
         }
       }
-      await clearState(userId);
+      if (!fail) await clearState(userId);
       await api.sendMessage({
         chat_id: chatId,
         text:
-          'نتیجه افزودن ادمین «' +
+          'نتیجه افزودن ادمین «'
           ((DEFAULT_CHANNELS[chKey] && DEFAULT_CHANNELS[chKey].title) || chKey) +
           '»\n✅ ' +
           ok +
           ' | ❌ ' +
           fail +
-          (details.length ? '\n\n' + details.slice(0, 15).join('\n') : ''),
+          (details.length ? '\n\n' + details.slice(0, 15).join('\n') : '') +
+          (fail ? '\n\nموارد ناموفق را دوباره ارسال کنید؛ مرحله افزودن باز مانده است.' : ''),
         reply_markup: ownerKeyboard(),
       });
       return;
