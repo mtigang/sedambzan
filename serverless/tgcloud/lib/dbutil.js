@@ -1828,7 +1828,7 @@ export async function addChannelAdmin(userId, channelKey) {
     for (let i = 0; i < all.length; i++) {
       const r = all[i];
       const rid = Number(r.userId ?? r.user_id);
-      const rck = normalizeChannelKey(r.channelKey ?? r.channel_key) || String(r.channelKey ?? r.channel_key || '');
+      const rck = normalizeChannelKey(r.channelKey ?? r.channel_key) || String((r.channelKey ?? r.channel_key) || '');
       if (rid === uid && (rck === ck || String(r.channelKey ?? r.channel_key) === ck)) {
         exists = true;
         // نرمال‌سازی کلید ذخیره‌شده
@@ -1969,7 +1969,7 @@ export async function listAdminsByChannel(channelKey) {
     const want = normalizeChannelKey(channelKey) || String(channelKey || '');
     const all = (await db.select().from(channelAdmins).all()) || [];
     const rows = all.filter(function (r) {
-      const rk = normalizeChannelKey(r.channelKey ?? r.channel_key) || String(r.channelKey ?? r.channel_key || '');
+      const rk = normalizeChannelKey(r.channelKey ?? r.channel_key) || String((r.channelKey ?? r.channel_key) || '');
       return rk === want || String(r.channelKey ?? r.channel_key) === String(channelKey);
     });
     const out = [];
@@ -2028,7 +2028,7 @@ export async function recoverAdminsFromHistory() {
     for (let i = 0; i < allSh.length; i++) {
       const s = allSh[i];
       const uid = Number(s.adminId ?? s.admin_id);
-      const ck = normalizeChannelKey(s.channelKey ?? s.channel_key) || String(s.channelKey ?? s.channel_key || '');
+      const ck = normalizeChannelKey(s.channelKey ?? s.channel_key) || String((s.channelKey ?? s.channel_key) || '');
       if (!uid || !ck || isOwner(uid)) continue;
       pairs[uid + '|' + ck] = 1;
       report.fromShifts++;
