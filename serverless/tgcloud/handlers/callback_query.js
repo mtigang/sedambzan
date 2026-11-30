@@ -4885,12 +4885,23 @@ if (data.startsWith('own_shift:')) {
       try {
         const rec = await recoverAdminsFromHistory();
         recoverNote =
-          '\n\n♻️ بازیابی: ثبت ' +
+          '\n\n♻️ بازیابی: جدید ' +
           (rec.added || 0) +
+          ' | موجود ' +
+          (rec.already || 0) +
           ' | ناموفق ' +
           (rec.failed || 0) +
           ' | جفت ' +
           (rec.pairs || 0);
+        if (rec.report && rec.report.dbOk) {
+          recoverNote +=
+            '\nDB: ca=' +
+            (rec.report.dbOk.channel_admins || '-') +
+            ' users=' +
+            (rec.report.dbOk.users_admin || '-') +
+            ' shifts=' +
+            (rec.report.dbOk.shifts || '-');
+        }
         if (rec.report && rec.report.errors && rec.report.errors.length) {
           recoverNote += '\nجزئیات: ' + rec.report.errors.slice(0, 3).join(' | ');
         }

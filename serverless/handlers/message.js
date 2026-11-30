@@ -2768,18 +2768,22 @@ let note =
             '♻️ بازیابی ادمین از تاریخچه انجام شد.\n' +
             'جفت: ' +
             (rec.pairs || 0) +
-            '\nثبت موفق: ' +
+            '\nثبت جدید: ' +
             (rec.added || 0) +
+            '\nاز قبل موجود: ' +
+            (rec.already || 0) +
             '\nناموفق: ' +
             (rec.failed || 0) +
             '\nساب‌لیدر: ' +
             ((rec.report && rec.report.subLeaders) || 0) +
-            '\nنقش admin در users: ' +
-            ((rec.report && rec.report.fromUsers) || 0) +
-            '\nاز شیفت: ' +
-            ((rec.report && rec.report.fromShifts) || 0) +
-            '\nاز پیام: ' +
-            ((rec.report && rec.report.fromMessages) || 0) +
+            '\nusers.admin: ' +
+            ((rec.report && rec.report.dbOk && rec.report.dbOk.users_admin) || '-') +
+            '\nshifts: ' +
+            ((rec.report && rec.report.dbOk && rec.report.dbOk.shifts) || '-') +
+            '\nmessages: ' +
+            ((rec.report && rec.report.dbOk && rec.report.dbOk.messages) || '-') +
+            '\nchannel_admins: ' +
+            ((rec.report && rec.report.dbOk && rec.report.dbOk.channel_admins) || '-') +
             (rec.report && rec.report.errors && rec.report.errors.length
               ? '\nخطاها: ' + rec.report.errors.slice(0, 5).join(' | ')
               : '') +
@@ -2814,12 +2818,35 @@ let note =
         } catch (e) {
           console.error('sync before list', e);
         }
-        let ads = await listAdminsByChannel(entry.key);
-        if (!ads.length) {
+                let ads = [];
+        let listErr = null;
+        try {
+          ads = await listAdminsByChannel(entry.key);
+        } catch (eList) {
+          listErr = eList;
+          console.error('listAdminsByChannel', eList);
+        }
+        if ((!ads || !ads.length) && !listErr) {
           try {
             await recoverAdminsFromHistory();
             ads = await listAdminsByChannel(entry.key);
-          } catch (_eR) {}
+          } catch (eR) {
+            listErr = eR;
+            console.error('recover+list', eR);
+          }
+        }
+        if (listErr) {
+          await api.sendMessage({
+            chat_id: chatId,
+            text:
+              '⚠️ خطا در خواندن لیست ادمین «' +
+              entry.title +
+              '»\n' +
+              String((listErr && listErr.message) || listErr).slice(0, 200) +
+              '\nاین به‌معنای خالی بودن واقعی نیست — دیتابیس در دسترس نبود.',
+            reply_markup: await roleKb(userId),
+          });
+          return;
         }
         await api.sendMessage({
           chat_id: chatId,
@@ -2831,7 +2858,7 @@ let note =
             (ads.length
               ? '\nروی اسم بزنید تا پیوی باز شود.'
               : '\n(خالی — «♻️ بازیابی ادمین‌ها از تاریخچه» یا افزودن دستی با آیدی عددی)'),
-          reply_markup: sanitizeMarkup(adminListInline(ads, entry.key)),
+reply_markup: sanitizeMarkup(adminListInline(ads, entry.key)),
         });
       } catch (e) {
         console.error('admin list', e);
