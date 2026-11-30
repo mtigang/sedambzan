@@ -23,7 +23,6 @@ async function ensureAdminIndexes() {
       const statements = [
         sql`CREATE INDEX IF NOT EXISTS idx_channel_admins_channel_user ON channel_admins(channel_key, user_id)`,
         sql`CREATE INDEX IF NOT EXISTS idx_channel_admins_user_channel ON channel_admins(user_id, channel_key)`,
-        sql`CREATE INDEX IF NOT EXISTS idx_users_role_user_id ON users(role, user_id)`,
         sql`CREATE INDEX IF NOT EXISTS idx_shifts_admin_channel_status ON shifts(admin_id, channel_key, status)`
       ];
       for (const statement of statements) {
@@ -1863,19 +1862,30 @@ export async function removeChannelAdmin(userId, channelKey) {
   if (!Number.isSafeInteger(uid) || uid <= 0 || !ck) return { ok: false, reason: 'bad_args' };
   await ensureAdminIndexes();
   try {
+    // ابتدا علامت حذف را ثبت کن تا recovery حتی در صورت timeout بعدی، این فرد را برنگرداند.
+    await settingSet('admin_removed:' + ck + ':' + uid, '1');
     await db.delete(channelAdmins)
       .where(and(eq(channelAdmins.userId, uid), eq(channelAdmins.channelKey, ck))).run();
-    await db.update(shifts).set({ status: 'cancelled' })
-      .where(and(eq(shifts.adminId, uid), eq(shifts.channelKey, ck), eq(shifts.status, 'active'))).run();
-    await settingSet('admin_removed:' + ck + ':' + uid, '1');
-    const left = await adminChannels(uid);
-    if (!left.length) {
-      const u = await getUser(uid);
-      if (u && String(u.role) === 'admin') {
-        await db.update(users).set({ role: 'user' }).where(eq(users.userId, uid)).run();
-      }
+    let shiftCancelFailed = false;
+    try {
+      await db.update(shifts).set({ status: 'cancelled' })
+        .where(and(eq(shifts.adminId, uid), eq(shifts.channelKey, ck), eq(shifts.status, 'active'))).run();
+    } catch (eShift) {
+      shiftCancelFailed = true;
+      console.error('removeChannelAdmin shift cancellation', eShift);
     }
-    return { ok: true };
+    try {
+      const left = await adminChannels(uid);
+      if (!left.length) {
+        const u = await getUser(uid);
+        if (u && String(u.role) === 'admin') {
+          await db.update(users).set({ role: 'user' }).where(eq(users.userId, uid)).run();
+        }
+      }
+    } catch (eRole) {
+      console.error('removeChannelAdmin role refresh', eRole);
+    }
+    return { ok: true, warning: shiftCancelFailed ? 'shift_cancel_failed' : null };
   } catch (e) {
     console.error('removeChannelAdmin', e);
     return { ok: false, reason: 'db_fail', detail: String((e && e.message) || e).slice(0, 120) };
