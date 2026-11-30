@@ -1588,15 +1588,9 @@ export async function nextShiftAfterNow(channelKey) {
   try {
     const now = tehranNow();
     const pdate = periodDateStr(now);
-    const all = (await db.select().from(shifts).all()) || [];
-    const rows = all.filter(function (s) {
-      if (String(s.status) !== 'active') return false;
-      const ck = String((s.channelKey ?? s.channel_key) || '');
-      if (ck !== String(channelKey)) return false;
-      const sd = String((s.shiftDate ?? s.shift_date) || '');
-      if (sd === 'perm' || sd === 'permanent') return false;
-      return sd === pdate || sd === now.date;
-    });
+    const rows = (await db.select().from(shifts)
+      .where(and(eq(shifts.channelKey, String(channelKey)), eq(shifts.status, 'active')))
+      .orderBy(asc(shifts.id)).limit(300).all()) || [];
     const nowM = periodOrd(now.hm);
     let best = null;
     let bestOrd = null;
@@ -3329,25 +3323,8 @@ export async function activeShiftChannelKeys(adminId) {
   try {
     const now = tehranNow();
     const pdate = periodDateStr(now);
-    let rows = [];
-    try {
-      rows =
-        (await db
-          .select()
-          .from(shifts)
-          .where(and(eq(shifts.adminId, uid), eq(shifts.status, 'active')))
-          .all()) || [];
-    } catch (_e1) {
-      try {
-        const all = (await db.select().from(shifts).all()) || [];
-        rows = all.filter(function (s) {
-          return Number(s.adminId ?? s.admin_id) === uid && String(s.status) === 'active';
-        });
-      } catch (e2) {
-        console.error('activeShiftChannelKeys', e2);
-        return [];
-      }
-    }
+    const rows = (await db.select().from(shifts)
+      .where(eq(shifts.adminId, uid)).orderBy(asc(shifts.id)).limit(200).all()) || [];
     const keys = [];
     const seen = {};
     for (const s of rows) {
@@ -4236,9 +4213,9 @@ export async function adminShiftCard(adminId) {
     minutesLeftMin: null,
   };
   try {
-    const all = (await db.select().from(shifts).all()) || [];
-    for (const s of all) {
-      if (Number(s.adminId ?? s.admin_id) !== Number(adminId)) continue;
+    const rows = (await db.select().from(shifts)
+      .where(eq(shifts.adminId, Number(adminId))).orderBy(asc(shifts.id)).limit(200).all()) || [];
+    for (const s of rows) {
       if (!shiftActiveNow(s, now, pdate)) continue;
       const ck = String((s.channelKey ?? s.channel_key) || '');
       const end = normHm(s.endHm || s.end_hm || '');
@@ -4318,9 +4295,10 @@ export async function maybeGreetShiftStart(adminId, chatId) {
   try {
     const now = tehranNow();
     const pdate = periodDateStr(now);
-    const all = (await db.select().from(shifts).all()) || [];
-    const active = all.filter(function (s) {
-      return Number(s.adminId ?? s.admin_id) === Number(adminId) && shiftActiveNow(s, now, pdate);
+    const rows = (await db.select().from(shifts)
+      .where(eq(shifts.adminId, Number(adminId))).orderBy(asc(shifts.id)).limit(200).all()) || [];
+    const active = rows.filter(function (s) {
+      return shiftActiveNow(s, now, pdate);
     });
     if (!active.length) return false;
     let greetedAny = false;
