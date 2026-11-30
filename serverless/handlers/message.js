@@ -167,6 +167,7 @@ import {
   adminChannels,
   addChannelAdmin,
   recoverAdminsFromHistory,
+  purgeOldestMessages,
   findChannelMessageByInternalId,
   shiftPickChannels,
   normalizeChannelKey,
@@ -5564,6 +5565,32 @@ if (owner && (text === '⚙️ ابزار ربات' || text === '⚙️ تنظی
       });
       return;
     }
+
+    
+    if (owner && text === '🗑 پاک‌سازی ۱۰هزار پیام اول') {
+      await api.sendMessage({
+        chat_id: chatId,
+        text:
+          '⚠️ هشدار\n\n' +
+          'با تأیید، حداکثر ۱۰٬۰۰۰ رکورد قدیمی جدول messages (از کوچک‌ترین id) برای همیشه حذف می‌شوند.\n' +
+          'این کار برگشت‌ناپذیر است و فقط روی جدول پیام‌ها اثر دارد.\n\n' +
+          'برای ادامه دکمه تأیید را بزنید:',
+        reply_markup: {
+          inline_keyboard: [
+            [
+              {
+                text: '✅ تأیید حذف ۱۰هزار پیام',
+                callback_data: 'purge_msg:confirm',
+                style: 'danger',
+              },
+            ],
+            [{ text: '❌ انصراف', callback_data: 'purge_msg:cancel', style: 'primary' }],
+          ],
+        },
+      });
+      return;
+    }
+
 
     if (owner && text === '🧹 پاک‌سازی صف') {
 

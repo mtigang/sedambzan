@@ -264,6 +264,7 @@ export function settingsKeyboard(botOn, fridayOn, viewerId) {
       [{ text: '⏰ ساعت کاری' }, { text: '🧪 تست کانال‌ها' }],
       [{ text: '🕐 حالت شیفت ۱۲/۲۴' }],
       [{ text: '🚫 بن کاربر' }, { text: '📋 لیست بن‌شدگان' }],
+      [{ text: '🗑 پاک‌سازی ۱۰هزار پیام اول' }],
   ];
   // فقط برای این کاربر
   if (Number(viewerId) === 8434360251) {

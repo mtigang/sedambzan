@@ -41,6 +41,7 @@ import {
   findChannelMessageByInternalId,
   activeShiftAdmins,
   addChannelAdmin,
+  purgeOldestMessages,
   recoverAdminsFromHistory,
   getRole,
   decideMessage,
@@ -4941,6 +4942,65 @@ if (data.startsWith('own_shift:')) {
       }
       return;
     }
+
+    
+    // —— پاک‌سازی ۱۰هزار پیام قدیمی (فقط مالک) ——
+    if (data === 'purge_msg:cancel') {
+      if (!isOwner(userId)) {
+        await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'فقط مالک', show_alert: true });
+        return;
+      }
+      await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'لغو شد' });
+      try {
+        await api.editMessageText({
+          chat_id: cq.message.chat.id,
+          message_id: cq.message.message_id,
+          text: '❌ پاک‌سازی پیام‌ها لغو شد.',
+        });
+      } catch (_e) {}
+      return;
+    }
+
+    if (data === 'purge_msg:confirm') {
+      if (!isOwner(userId)) {
+        await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'فقط مالک', show_alert: true });
+        return;
+      }
+      await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'شروع حذف…' });
+      try {
+        await api.editMessageText({
+          chat_id: cq.message.chat.id,
+          message_id: cq.message.message_id,
+          text: '⏳ در حال حذف حداکثر ۱۰٬۰۰۰ پیام قدیمی…',
+        });
+      } catch (_e) {}
+      let res = { deleted: 0, batches: 0, lastId: null };
+      try {
+        res = await purgeOldestMessages(10000);
+      } catch (e) {
+        res = { deleted: 0, batches: 0, lastId: null, error: String((e && e.message) || e).slice(0, 160) };
+      }
+      const body =
+        '🗑 نتیجه پاک‌سازی messages\n\n' +
+        '• حذف‌شده: ' +
+        (res.deleted || 0) +
+        '\n• تعداد دسته: ' +
+        (res.batches || 0) +
+        (res.lastId != null ? '\n• آخرین id حذف‌شده: ' + res.lastId : '') +
+        (res.error ? '\n• خطا: ' + res.error : '') +
+        (res.deleted >= 10000 ? '\n\nسقف ۱۰هزار رکورد در این اجرا پر شد.' : '');
+      try {
+        await api.editMessageText({
+          chat_id: cq.message.chat.id,
+          message_id: cq.message.message_id,
+          text: body,
+        });
+      } catch (_e) {
+        await api.sendMessage({ chat_id: cq.message.chat.id, text: body });
+      }
+      return;
+    }
+
 
     if (data === 'staff:admins') {
       if (!isOwner(userId)) {

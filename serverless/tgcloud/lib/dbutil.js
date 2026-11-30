@@ -668,6 +668,86 @@ export async function pruneOldestMessageIfOverBudget() {
   }
 }
 
+/**
+ * حذف قدیمی‌ترین N پیام از جدول messages (بر اساس id صعودی).
+ * دسته‌ای انجام می‌شود تا از rows_read limit جلوگیری شود.
+ * @returns {{ deleted: number, batches: number, lastId: number|null, error?: string }}
+ */
+export async function purgeOldestMessages(limit) {
+  const max = Math.min(Math.max(Number(limit) || 0, 0), 10000);
+  if (!max) return { deleted: 0, batches: 0, lastId: null };
+  let deleted = 0;
+  let batches = 0;
+  let lastId = null;
+  const batchSize = 40;
+  try {
+    while (deleted < max) {
+      const need = Math.min(batchSize, max - deleted);
+      let rows = [];
+      try {
+        rows =
+          (await db
+            .select({ id: messages.id })
+            .from(messages)
+            .orderBy(asc(messages.id))
+            .limit(need)
+            .all()) || [];
+      } catch (e1) {
+        try {
+          rows =
+            (await db.select({ id: messages.id }).from(messages).limit(need).all()) || [];
+          rows = rows
+            .map(function (r) {
+              return { id: Number(r.id) };
+            })
+            .filter(function (r) {
+              return Number.isFinite(r.id);
+            })
+            .sort(function (a, b) {
+              return a.id - b.id;
+            })
+            .slice(0, need);
+        } catch (e2) {
+          return {
+            deleted: deleted,
+            batches: batches,
+            lastId: lastId,
+            error: String((e2 && e2.message) || e2).slice(0, 160),
+          };
+        }
+      }
+      if (!rows.length) break;
+      for (let i = 0; i < rows.length; i++) {
+        const id = Number(rows[i].id);
+        if (!Number.isFinite(id)) continue;
+        try {
+          await db.delete(messages).where(eq(messages.id, id)).run();
+          deleted++;
+          lastId = id;
+        } catch (eDel) {
+          return {
+            deleted: deleted,
+            batches: batches,
+            lastId: lastId,
+            error: 'delete id ' + id + ': ' + String((eDel && eDel.message) || eDel).slice(0, 120),
+          };
+        }
+      }
+      batches++;
+      // اگر کمتر از need برگشت، جدول تمام شده
+      if (rows.length < need) break;
+    }
+    return { deleted: deleted, batches: batches, lastId: lastId };
+  } catch (e) {
+    return {
+      deleted: deleted,
+      batches: batches,
+      lastId: lastId,
+      error: String((e && e.message) || e).slice(0, 160),
+    };
+  }
+}
+
 export async function loadWorkHoursFromSettings() {
   try {
     const mode = (await settingGet('shift_day_mode', '12')) || '12';
