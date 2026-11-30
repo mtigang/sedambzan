@@ -1,7 +1,7 @@
 import { api, db } from 'sdk';
 import {  channels, channelAdmins, shifts, settings, users, messages, subLeaders } from 'schema';
 // subLeaders used for role
-import { eq, and, sql, desc, asc } from 'sdk/db';
+import { eq, and, sql, desc, asc, gt, gte, lt } from 'sdk/db';
 import {
   DEFAULT_CHANNELS,
   OWNER_IDS,
@@ -15,6 +15,26 @@ import { reviewInline, sanitizeMarkup } from 'lib/keyboards';
 const __reqMemo = Object.create(null);
 const __reqMemoTs = Object.create(null);
 const MEMO_TTL_MS = 2500;
+
+let _adminIndexesPromise = null;
+async function ensureAdminIndexes() {
+  if (!_adminIndexesPromise) {
+    _adminIndexesPromise = (async function () {
+      const statements = [
+        sql\`CREATE INDEX IF NOT EXISTS idx_channel_admins_channel_user ON channel_admins(channel_key, user_id)\`,
+        sql\`CREATE INDEX IF NOT EXISTS idx_channel_admins_user_channel ON channel_admins(user_id, channel_key)\`,
+        sql\`CREATE INDEX IF NOT EXISTS idx_users_role_user_id ON users(role, user_id)\`,
+        sql\`CREATE INDEX IF NOT EXISTS idx_shifts_admin_channel_status ON shifts(admin_id, channel_key, status)\`
+      ];
+      for (const statement of statements) {
+        try { await db.run(statement); }
+        catch (e) { console.error('admin index ensure', e); }
+      }
+    })();
+  }
+  return _adminIndexesPromise;
+}
+
 function memo(key, fn) {
   const now = Date.now();
   if (
@@ -1755,263 +1775,337 @@ export function normalizeChannelKey(raw) {
 }
 
 export async function adminChannels(userId) {
+  const uid = Number(userId);
+  if (!Number.isFinite(uid) || uid <= 0) return [];
+  await ensureAdminIndexes();
   try {
-    const uid = Number(userId);
-    if (!Number.isFinite(uid) || !uid) return [];
-    let rows = [];
-    // اول فقط ردیف‌های همین کاربر (سریع‌تر، کمتر timeout)
-    try {
-      rows = (await db.select().from(channelAdmins).where(eq(channelAdmins.userId, uid)).all()) || [];
-    } catch (_e1) {
-      try {
-        rows = (await db.select().from(channelAdmins).where(eq(channelAdmins.userId, String(uid))).all()) || [];
-      } catch (_e2) {
-        rows = [];
-      }
-    }
-    // fallback: اسکن کامل فقط اگر خالی بود
-    if (!rows.length) {
-      try {
-        const all = (await db.select().from(channelAdmins).all()) || [];
-        rows = all.filter(function (r) {
-          return Number(r.userId ?? r.user_id) === uid;
-        });
-      } catch (e) {
-        console.error('adminChannels scan', e);
-        rows = [];
-      }
-    }
+    const rows = (await db.select().from(channelAdmins).where(eq(channelAdmins.userId, uid)).all()) || [];
     const out = [];
-    const seen = {};
+    const seen = Object.create(null);
     for (const r of rows) {
       const rid = Number(r.userId ?? r.user_id);
-      if (!Number.isFinite(rid) || rid !== uid) continue;
+      if (rid !== uid) continue;
       const raw = r.channelKey ?? r.channel_key;
       const key = normalizeChannelKey(raw);
       if (!key || seen[key]) continue;
-      // اگر کلید خراب بود و نرمال شد، در پس‌زمینه اصلاح کن
-      if (String(raw) !== String(key)) {
-        try {
-          if (r.id != null) {
-            await db.update(channelAdmins).set({ channelKey: key }).where(eq(channelAdmins.id, r.id)).run();
-          }
-        } catch (_e) {}
-      }
       seen[key] = true;
+      if (String(raw) !== String(key) && r.id != null) {
+        try { await db.update(channelAdmins).set({ channelKey: key }).where(eq(channelAdmins.id, r.id)).run(); } catch (_e) {}
+      }
       out.push(String(key));
     }
     return out;
   } catch (e) {
-    console.error('adminChannels', e);
-    return [];
+    console.error('adminChannels read', e);
+    throw e;
   }
 }
 
 export async function addChannelAdmin(userId, channelKey) {
   const uid = Number(userId);
-  let ck = normalizeChannelKey(channelKey) || String(channelKey || '');
-  if (!uid || !ck) return { ok: false, reason: 'bad_args' };
+  const ck = normalizeChannelKey(channelKey) || String(channelKey || '');
+  if (!Number.isSafeInteger(uid) || uid <= 0 || !ck || !DEFAULT_CHANNELS[ck]) {
+    return { ok: false, reason: 'bad_args' };
+  }
   if (isOwner(uid)) return { ok: true, reason: 'owner' };
-
-  try {
-    await settingSet('admin_removed:' + ck + ':' + uid, '0');
-  } catch (_e) {}
+  await ensureAdminIndexes();
 
   try {
     const u0 = await getUser(uid);
     if (u0 && Number(u0.blocked) === 1) return { ok: false, reason: 'blocked' };
-  } catch (_e) {}
+  } catch (e) {
+    console.error('addChannelAdmin user lookup', e);
+    return { ok: false, reason: 'read_fail', detail: String((e && e.message) || e).slice(0, 120) };
+  }
 
-  let exists = false;
+  let already = false;
   try {
-    const all = (await db.select().from(channelAdmins).all()) || [];
-    for (let i = 0; i < all.length; i++) {
-      const r = all[i];
-      const rid = Number(r.userId ?? r.user_id);
-      const rck = normalizeChannelKey(r.channelKey ?? r.channel_key) || String((r.channelKey ?? r.channel_key) || '');
-      if (rid === uid && (rck === ck || String(r.channelKey ?? r.channel_key) === ck)) {
-        exists = true;
-        // نرمال‌سازی کلید ذخیره‌شده
-        try {
-          if (r.id != null && String(r.channelKey ?? r.channel_key) !== ck) {
-            await db.update(channelAdmins).set({ channelKey: ck }).where(eq(channelAdmins.id, r.id)).run();
-          }
-        } catch (_eN) {}
-        break;
-      }
+    const rows = (await db.select({ id: channelAdmins.id }).from(channelAdmins)
+      .where(and(eq(channelAdmins.userId, uid), eq(channelAdmins.channelKey, ck))).limit(1).all()) || [];
+    already = rows.length > 0;
+    if (!already) {
+      await db.run(sql\`INSERT OR IGNORE INTO channel_admins (user_id, channel_key) VALUES (\${uid}, \${ck})\`);
+      const verify = (await db.select({ id: channelAdmins.id }).from(channelAdmins)
+        .where(and(eq(channelAdmins.userId, uid), eq(channelAdmins.channelKey, ck))).limit(1).all()) || [];
+      if (!verify.length) return { ok: false, reason: 'insert_fail' };
     }
   } catch (e) {
-    console.error('addChannelAdmin exists', e);
+    console.error('addChannelAdmin database', e);
+    return { ok: false, reason: 'insert_fail', detail: String((e && e.message) || e).slice(0, 120) };
   }
 
-  if (!exists) {
-    try {
-      await db.insert(channelAdmins).values({ userId: uid, channelKey: ck }).run();
-      exists = true;
-    } catch (e) {
-      console.error('addChannelAdmin insert', e);
-      // تلاش دوم با sql خام (بعضی ران‌تایم‌ها mapping را اشتباه می‌گیرند)
-      try {
-        await db
-          .run(sql`INSERT OR IGNORE INTO channel_admins (user_id, channel_key) VALUES (${uid}, ${ck})`);
-      } catch (eRaw) {
-        console.error('addChannelAdmin raw insert', eRaw);
-      }
-      try {
-        const all2 = (await db.select().from(channelAdmins).all()) || [];
-        const hit = all2.some(function (r) {
-          return (
-            Number(r.userId ?? r.user_id) === uid &&
-            (normalizeChannelKey(r.channelKey ?? r.channel_key) === ck ||
-              String(r.channelKey ?? r.channel_key) === ck)
-          );
-        });
-        if (hit) {
-          exists = true;
-        } else {
-          return { ok: false, reason: 'insert_fail', detail: String((e && e.message) || e).slice(0, 120) };
-        }
-      } catch (_e3) {
-        return { ok: false, reason: 'insert_fail' };
-      }
-    }
-    try {
-      await settingSet('admin_since:' + ck + ':' + uid, String(Date.now()));
-    } catch (_e) {}
-  }
+  try { await settingSet('admin_removed:' + ck + ':' + uid, '0'); } catch (_e) {}
+  try { await settingSet('admin_since:' + ck + ':' + uid, String(Date.now())); } catch (_e) {}
 
-  // نقش را قطعی admin کن (مگر owner/subleader فعال)
   try {
     let keepSl = false;
-    try {
-      const sl = (await db.select().from(subLeaders).where(eq(subLeaders.userId, uid)).all()) || [];
-      if (sl[0] && String(sl[0].status) === 'active') keepSl = true;
-    } catch (_e) {}
+    const sl = (await db.select().from(subLeaders).where(eq(subLeaders.userId, uid)).limit(1).all()) || [];
+    if (sl[0] && String(sl[0].status) === 'active') keepSl = true;
     const u = await getUser(uid);
-    if (u) {
-      if (!isOwner(uid) && !keepSl && String(u.role) !== 'admin') {
-        await db.update(users).set({ role: 'admin' }).where(eq(users.userId, uid)).run();
-      }
-    } else {
+    if (u && !keepSl && String(u.role) !== 'admin') {
+      await db.update(users).set({ role: 'admin' }).where(eq(users.userId, uid)).run();
+    } else if (!u) {
       try {
-        await db
-          .insert(users)
-          .values({ userId: uid, role: 'admin', started: 0, blocked: 0 })
-          .run();
-      } catch (_ins) {
-        try {
-          await db.update(users).set({ role: 'admin' }).where(eq(users.userId, uid)).run();
-        } catch (_e) {}
-      }
+        await db.insert(users).values({ userId: uid, role: 'admin', started: 0, blocked: 0 }).run();
+      } catch (_e) {}
     }
   } catch (e) {
     console.error('addChannelAdmin role', e);
   }
-  return { ok: true, reason: exists ? 'added_or_exists' : 'added', channelKey: ck, userId: uid };
+  return { ok: true, reason: already ? 'already' : 'added', channelKey: ck, userId: uid };
 }
 
 export async function removeChannelAdmin(userId, channelKey) {
   const uid = Number(userId);
-  const ck = String(channelKey || '');
-  if (!uid || !ck) return { ok: false };
+  const ck = normalizeChannelKey(channelKey) || String(channelKey || '');
+  if (!Number.isSafeInteger(uid) || uid <= 0 || !ck) return { ok: false, reason: 'bad_args' };
+  await ensureAdminIndexes();
   try {
-    const all = (await db.select().from(channelAdmins).all()) || [];
-    for (const r of all) {
-      const rid = Number(r.userId ?? r.user_id);
-      const rck = String((r.channelKey ?? r.channel_key) || '');
-      if (rid === uid && rck === ck) {
-        const id = r.id;
-        try {
-          if (id != null) {
-            await db.delete(channelAdmins).where(eq(channelAdmins.id, id)).run();
-          } else {
-            await db
-              .delete(channelAdmins)
-              .where(and(eq(channelAdmins.userId, uid), eq(channelAdmins.channelKey, ck)))
-              .run();
-          }
-        } catch (e) {
-          console.error('removeChannelAdmin row', e);
-        }
-      }
-    }
-    try {
-      await settingSet('admin_removed:' + ck + ':' + uid, '1');
-    } catch (_e) {}
-    // لغو شیفت‌های فعال این ادمین در همین کانال
-    try {
-      const allSh = (await db.select().from(shifts).all()) || [];
-      for (const s of allSh) {
-        const sid = Number(s.adminId ?? s.admin_id);
-        const sck = String((s.channelKey ?? s.channel_key) || '');
-        const sst = String(s.status || 'active');
-        if (sid === uid && sck === ck && sst === 'active') {
-          try {
-            if (s.id != null) {
-              await db.update(shifts).set({ status: 'cancelled' }).where(eq(shifts.id, s.id)).run();
-            }
-          } catch (_e) {}
-        }
-      }
-    } catch (eSh) {
-      console.error('removeChannelAdmin cancel shifts', eSh);
-    }
+    await db.delete(channelAdmins)
+      .where(and(eq(channelAdmins.userId, uid), eq(channelAdmins.channelKey, ck))).run();
+    await db.update(shifts).set({ status: 'cancelled' })
+      .where(and(eq(shifts.adminId, uid), eq(shifts.channelKey, ck), eq(shifts.status, 'active'))).run();
+    await settingSet('admin_removed:' + ck + ':' + uid, '1');
     const left = await adminChannels(uid);
     if (!left.length) {
-      try {
-        const u = await getUser(uid);
-        if (u && u.role === 'admin') {
-          await db.update(users).set({ role: 'user' }).where(eq(users.userId, uid)).run();
-        }
-      } catch (_e) {}
+      const u = await getUser(uid);
+      if (u && String(u.role) === 'admin') {
+        await db.update(users).set({ role: 'user' }).where(eq(users.userId, uid)).run();
+      }
     }
     return { ok: true };
   } catch (e) {
     console.error('removeChannelAdmin', e);
-    return { ok: false };
+    return { ok: false, reason: 'db_fail', detail: String((e && e.message) || e).slice(0, 120) };
   }
 }
 
 export async function listAdminsByChannel(channelKey) {
   const want = normalizeChannelKey(channelKey) || String(channelKey || '');
-  let all = [];
+  if (!want) return [];
+  await ensureAdminIndexes();
+  let rows;
   try {
-    // اول فیلتر روی کانال (کم‌هزینه)، بعد fallback
-    try {
-      all =
-        (await db
-          .select()
-          .from(channelAdmins)
-          .where(eq(channelAdmins.channelKey, want))
-          .limit(200)
-          .all()) || [];
-    } catch (_e1) {
-      all = (await db.select().from(channelAdmins).limit(300).all()) || [];
-      all = all.filter(function (r) {
-        const rk = normalizeChannelKey(r.channelKey ?? r.channel_key) || String((r.channelKey ?? r.channel_key) || '');
-        return rk === want || String(r.channelKey ?? r.channel_key) === String(channelKey);
-      });
-    }
+    rows = (await db.select().from(channelAdmins).where(eq(channelAdmins.channelKey, want))
+      .orderBy(asc(channelAdmins.id)).all()) || [];
   } catch (e) {
-    console.error('listAdminsByChannel', channelKey, e);
+    console.error('listAdminsByChannel', want, e);
     const err = new Error('db_read_failed:' + String((e && e.message) || e).slice(0, 120));
     err.code = 'db_read_failed';
-    err.cause = e;
     throw err;
   }
   const out = [];
-  const seen = {};
-  for (const r of all) {
+  const seen = Object.create(null);
+  for (const r of rows) {
     const uid = Number(r.userId ?? r.user_id);
     if (!uid || seen[uid]) continue;
-    seen[uid] = 1;
+    seen[uid] = true;
     let u = null;
-    try {
-      u = await getUser(uid);
-    } catch (_) {}
+    try { u = await getUser(uid); } catch (_e) {}
     out.push({ userId: uid, display: displayName(u, uid), user: u });
   }
   return out;
+}
+
+export async function listAdminsByChannelPage(channelKey, page) {
+  const want = normalizeChannelKey(channelKey) || String(channelKey || '');
+  const pageSize = 10;
+  const p = Math.max(0, Math.min(10000, Math.floor(Number(page) || 0)));
+  if (!want) throw new Error('channel_invalid');
+  await ensureAdminIndexes();
+  let rows;
+  try {
+    rows = (await db.select().from(channelAdmins).where(eq(channelAdmins.channelKey, want))
+      .orderBy(asc(channelAdmins.id)).limit(pageSize + 1).offset(p * pageSize).all()) || [];
+  } catch (e) {
+    console.error('listAdminsByChannelPage', want, p, e);
+    const err = new Error('db_read_failed:' + String((e && e.message) || e).slice(0, 120));
+    err.code = 'db_read_failed';
+    throw err;
+  }
+  const hasNext = rows.length > pageSize;
+  const out = [];
+  const seen = Object.create(null);
+  for (const r of rows.slice(0, pageSize)) {
+    const uid = Number(r.userId ?? r.user_id);
+    if (!uid || seen[uid]) continue;
+    seen[uid] = true;
+    let u = null;
+    try { u = await getUser(uid); } catch (_e) {}
+    out.push({ userId: uid, display: displayName(u, uid), user: u });
+  }
+  return { admins: out, page: p, hasPrev: p > 0, hasNext: hasNext };
+}
+
+/**
+ * بازیابی مرحله‌ای و قابل‌ادامه؛ هر فراخوانی فقط یک صفحه کوچک از هر منبع می‌خواند.
+ * منابع دارای کلید ترتیبی: settings(admin_since), shifts(id), messages(id), sub_leaders(user_id).
+ * نقش users=admin به‌تنهایی کانال را مشخص نمی‌کند و عمداً به همه کانال‌ها تعمیم داده نمی‌شود.
+ */
+export async function recoverAdminsFromHistory() {
+  const PAGE = 5;
+  const progressKey = 'admin_recovery_progress_v2';
+  let progress = null;
+  try {
+    const raw = await settingGet(progressKey, '');
+    if (raw) progress = JSON.parse(String(raw));
+  } catch (_e) {}
+  if (!progress || progress.complete || typeof progress !== 'object') {
+    progress = {
+      cursors: { settings: '', shifts: 0, messages: 0, sub_leaders: 0 },
+      done: { settings: false, shifts: false, messages: false, sub_leaders: false },
+      stats: { fromSettings: 0, fromShifts: 0, fromMessages: 0, subLeaders: 0, pairs: 0, added: 0, already: 0, failed: 0, skippedRemoved: 0 },
+      complete: false
+    };
+  }
+  const pairs = Object.create(null);
+  const errors = [];
+  const dbOk = {};
+  function addPair(uid, ck, source) {
+    const id = Number(uid);
+    const key = normalizeChannelKey(ck) || String(ck || '');
+    if (!Number.isSafeInteger(id) || id <= 0 || !key || !DEFAULT_CHANNELS[key] || isOwner(id)) return;
+    const k = id + '|' + key;
+    if (!pairs[k]) pairs[k] = source || 'history';
+  }
+  async function loadSource(name) {
+    if (progress.done[name]) return;
+    try {
+      let rows = [];
+      if (name === 'settings') {
+        const prefix = 'admin_since:';
+        const upper = 'admin_since;';
+        const clauses = [gte(settings.key, prefix), lt(settings.key, upper)];
+        if (progress.cursors.settings) clauses.push(gt(settings.key, progress.cursors.settings));
+        rows = (await db.select({ key: settings.key, value: settings.value }).from(settings)
+          .where(and(...clauses)).orderBy(asc(settings.key)).limit(PAGE).all()) || [];
+        if (!rows.length) progress.done.settings = true;
+        else {
+          progress.cursors.settings = String(rows[rows.length - 1].key);
+          progress.stats.fromSettings += rows.length;
+          if (rows.length < PAGE) progress.done.settings = true;
+          for (const row of rows) {
+            const key = String(row.key || '');
+            const cut = key.lastIndexOf(':');
+            if (cut <= prefix.length) continue;
+            const uid = Number(key.slice(cut + 1));
+            const ck = key.slice(prefix.length, cut);
+            addPair(uid, ck, 'settings');
+          }
+        }
+      } else if (name === 'shifts') {
+        let q = db.select({ id: shifts.id, adminId: shifts.adminId, channelKey: shifts.channelKey })
+          .from(shifts);
+        if (Number(progress.cursors.shifts) > 0) q = q.where(gt(shifts.id, Number(progress.cursors.shifts)));
+        rows = (await q.orderBy(asc(shifts.id)).limit(PAGE).all()) || [];
+        if (!rows.length) progress.done.shifts = true;
+        else {
+          progress.cursors.shifts = Number(rows[rows.length - 1].id);
+          progress.stats.fromShifts += rows.length;
+          if (rows.length < PAGE) progress.done.shifts = true;
+          for (const row of rows) addPair(row.adminId ?? row.admin_id, row.channelKey ?? row.channel_key, 'shift');
+        }
+      } else if (name === 'messages') {
+        let q = db.select({ id: messages.id, reviewedBy: messages.reviewedBy, channelKey: messages.channelKey, status: messages.status })
+          .from(messages);
+        if (Number(progress.cursors.messages) > 0) q = q.where(gt(messages.id, Number(progress.cursors.messages)));
+        rows = (await q.orderBy(asc(messages.id)).limit(PAGE).all()) || [];
+        if (!rows.length) progress.done.messages = true;
+        else {
+          progress.cursors.messages = Number(rows[rows.length - 1].id);
+          progress.stats.fromMessages += rows.length;
+          if (rows.length < PAGE) progress.done.messages = true;
+          for (const row of rows) {
+            const status = String(row.status || '');
+            if (status === 'approved' || status === 'rejected') {
+              addPair(row.reviewedBy ?? row.reviewed_by, row.channelKey ?? row.channel_key, 'message');
+            }
+          }
+        }
+      } else if (name === 'sub_leaders') {
+        let q = db.select({ userId: subLeaders.userId, channelKey: subLeaders.channelKey, status: subLeaders.status })
+          .from(subLeaders);
+        if (Number(progress.cursors.sub_leaders) > 0) q = q.where(gt(subLeaders.userId, Number(progress.cursors.sub_leaders)));
+        rows = (await q.orderBy(asc(subLeaders.userId)).limit(PAGE).all()) || [];
+        if (!rows.length) progress.done.sub_leaders = true;
+        else {
+          progress.cursors.sub_leaders = Number(rows[rows.length - 1].userId);
+          if (rows.length < PAGE) progress.done.sub_leaders = true;
+          for (const row of rows) {
+            if (String(row.status || '') === 'active') {
+              progress.stats.subLeaders++;
+              addPair(row.userId ?? row.user_id, row.channelKey ?? row.channel_key, 'subleader');
+            }
+          }
+        }
+      }
+      dbOk[name] = 'ok:' + rows.length;
+    } catch (e) {
+      dbOk[name] = 'fail';
+      errors.push(name + ':' + String((e && (e.message || e.description)) || e).slice(0, 140));
+      console.error('recoverAdminsFromHistory source', name, e);
+    }
+  }
+
+  for (const name of ['settings', 'shifts', 'messages', 'sub_leaders']) {
+    await loadSource(name);
+  }
+  const keys = Object.keys(pairs);
+  progress.stats.pairs += keys.length;
+  for (const key of keys) {
+    const parts = key.split('|');
+    const uid = Number(parts[0]);
+    const ck = parts[1];
+    try {
+      const removed = await settingGet('admin_removed:' + ck + ':' + uid, '0');
+      if (String(removed) === '1') {
+        progress.stats.skippedRemoved++;
+        continue;
+      }
+      const result = await addChannelAdmin(uid, ck);
+      if (result && result.ok) {
+        if (result.reason === 'already' || result.reason === 'owner') progress.stats.already++;
+        else progress.stats.added++;
+      } else {
+        progress.stats.failed++;
+        if (errors.length < 12) errors.push('add:' + uid + '@' + ck + ':' + ((result && result.reason) || 'failed'));
+      }
+    } catch (e) {
+      progress.stats.failed++;
+      if (errors.length < 12) errors.push('add:' + uid + '@' + ck + ':' + String((e && e.message) || e).slice(0, 120));
+    }
+  }
+  progress.complete = Object.keys(progress.done).every(function (k) { return progress.done[k] === true; }) && errors.length === 0;
+  try { await settingSet(progressKey, JSON.stringify(progress)); } catch (e) {
+    errors.push('progress_save:' + String((e && e.message) || e).slice(0, 100));
+    progress.complete = false;
+  }
+  const stats = progress.stats || {};
+  const report = {
+    fromUsers: 0,
+    fromShifts: stats.fromShifts || 0,
+    fromMessages: stats.fromMessages || 0,
+    fromSettings: stats.fromSettings || 0,
+    fromChannelAdminsExisting: 0,
+    subLeaders: stats.subLeaders || 0,
+    added: stats.added || 0,
+    already: stats.already || 0,
+    failed: stats.failed || 0,
+    skippedRemoved: stats.skippedRemoved || 0,
+    pairs: stats.pairs || 0,
+    errors: errors,
+    dbOk: dbOk
+  };
+  return {
+    ok: errors.length === 0 && !(stats.failed > 0),
+    done: !!progress.complete,
+    hasMore: !progress.complete,
+    pairs: report.pairs,
+    added: report.added,
+    already: report.already,
+    failed: report.failed,
+    report: report
+  };
 }
 
 /**
