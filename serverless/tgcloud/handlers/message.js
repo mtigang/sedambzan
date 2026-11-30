@@ -201,6 +201,7 @@ import {
   acquireLock,
   releaseLock,
   listAdminsByChannel,
+  listAdminsByChannelPage,
   removeChannelAdmin,
   syncAdminsFromGroup,
   syncAllAdminGroups,
@@ -2762,39 +2763,29 @@ let note =
     if (owner && text === '♻️ بازیابی ادمین‌ها از تاریخچه') {
       try {
         const rec = await recoverAdminsFromHistory();
+        const report = rec.report || {};
+        const errors = report.errors || [];
+        const body =
+          (rec.done ? '✅ بازیابی تاریخچه به پایان رسید.' : '♻️ بازیابی مرحله‌ای انجام شد.') +
+          '\nجفت‌های شناسایی‌شده: ' + (rec.pairs || 0) +
+          '\nثبت جدید: ' + (rec.added || 0) +
+          '\nاز قبل موجود: ' + (rec.already || 0) +
+          '\nناموفق نهایی: ' + (rec.failed || 0) +
+          '\nدر صف ادامه: ' + (report.pending || 0) +
+          (errors.length ? '\nخطاهای این مرحله: ' + errors.slice(0, 5).join(' | ') : '') +
+          (rec.hasMore ? '\n\nبرای ادامه، دکمه زیر را بزنید.' : '\n\nپایان بررسی منابع تاریخی.');
         await api.sendMessage({
           chat_id: chatId,
-          text:
-            '♻️ بازیابی ادمین از تاریخچه انجام شد.\n' +
-            'جفت: ' +
-            (rec.pairs || 0) +
-            '\nثبت جدید: ' +
-            (rec.added || 0) +
-            '\nاز قبل موجود: ' +
-            (rec.already || 0) +
-            '\nناموفق: ' +
-            (rec.failed || 0) +
-            '\nساب‌لیدر: ' +
-            ((rec.report && rec.report.subLeaders) || 0) +
-            '\nusers.admin: ' +
-            ((rec.report && rec.report.dbOk && rec.report.dbOk.users_admin) || '-') +
-            '\nshifts: ' +
-            ((rec.report && rec.report.dbOk && rec.report.dbOk.shifts) || '-') +
-            '\nmessages: ' +
-            ((rec.report && rec.report.dbOk && rec.report.dbOk.messages) || '-') +
-            '\nchannel_admins: ' +
-            ((rec.report && rec.report.dbOk && rec.report.dbOk.channel_admins) || '-') +
-            (rec.report && rec.report.errors && rec.report.errors.length
-              ? '\nخطاها: ' + rec.report.errors.slice(0, 5).join(' | ')
-              : '') +
-            '\n\nاز «👥 ادمین‌ها» لیست هر کانال را چک کنید.',
-          reply_markup: await roleKb(userId),
+          text: body,
+          reply_markup: rec.hasMore
+            ? sanitizeMarkup({ inline_keyboard: [[{ text: 'ادامه بازیابی', callback_data: 'admin_recover_next', style: 'primary' }]] })
+            : await roleKb(userId),
         });
       } catch (e) {
         console.error('recoverAdminsFromHistory', e);
         await api.sendMessage({
           chat_id: chatId,
-          text: 'خطا در بازیابی: ' + String((e && e.message) || e).slice(0, 150),
+          text: '❌ بازیابی ناموفق بود؛ هیچ داده‌ای حذف نشد.\n' + String((e && e.message) || e).slice(0, 180),
           reply_markup: await roleKb(userId),
         });
       }
@@ -2802,70 +2793,30 @@ let note =
     }
 
     if (owner && text.startsWith('ادمین‌های ')) {
+      const title = text.replace('ادمین‌های ', '').trim();
+      const entry = Object.values(DEFAULT_CHANNELS).find((c) => c.title === title);
+      if (!entry) {
+        await api.sendMessage({ chat_id: chatId, text: 'کانال پیدا نشد: ' + title, reply_markup: ownerKeyboard() });
+        return;
+      }
       try {
-        const title = text.replace('ادمین‌های ', '').trim();
-        const entry = Object.values(DEFAULT_CHANNELS).find((c) => c.title === title);
-        if (!entry) {
-          await api.sendMessage({
-            chat_id: chatId,
-            text: 'کانال پیدا نشد: ' + title,
-            reply_markup: ownerKeyboard(),
-          });
-          return;
-        }
-        try {
-          await syncAdminsFromGroup(entry.key);
-        } catch (e) {
-          console.error('sync before list', e);
-        }
-                let ads = [];
-        let listErr = null;
-        try {
-          ads = await listAdminsByChannel(entry.key);
-        } catch (eList) {
-          listErr = eList;
-          console.error('listAdminsByChannel', eList);
-        }
-        if ((!ads || !ads.length) && !listErr) {
-          try {
-            await recoverAdminsFromHistory();
-            ads = await listAdminsByChannel(entry.key);
-          } catch (eR) {
-            listErr = eR;
-            console.error('recover+list', eR);
-          }
-        }
-        if (listErr) {
-          await api.sendMessage({
-            chat_id: chatId,
-            text:
-              '⚠️ خطا در خواندن لیست ادمین «' +
-              entry.title +
-              '»\n' +
-              String((listErr && listErr.message) || listErr).slice(0, 200) +
-              '\nاین به‌معنای خالی بودن واقعی نیست — دیتابیس در دسترس نبود.',
-            reply_markup: await roleKb(userId),
-          });
-          return;
-        }
+        const pageData = await listAdminsByChannelPage(entry.key, 0);
+        const admins = pageData.admins || [];
         await api.sendMessage({
           chat_id: chatId,
           text:
-            '👮 ادمین‌های «' +
-            entry.title +
-            '»\nتعداد: ' +
-            ads.length +
-            (ads.length
-              ? '\nروی اسم بزنید تا پیوی باز شود.'
-              : '\n(خالی — «♻️ بازیابی ادمین‌ها از تاریخچه» یا افزودن دستی با آیدی عددی)'),
-reply_markup: sanitizeMarkup(adminListInline(ads, entry.key)),
+            '👮 ادمین‌های «' + entry.title + '»\n' +
+            'صفحه ۱ | نمایش ' + admins.length + ' نفر' +
+            (pageData.hasNext ? '\nبرای دیدن بقیه «بعدی» را بزنید.' : ''),
+          reply_markup: sanitizeMarkup(adminListInline(admins, entry.key, 0, pageData.hasNext)),
         });
       } catch (e) {
-        console.error('admin list', e);
+        console.error('admin list page', e);
         await api.sendMessage({
           chat_id: chatId,
-          text: 'خطا در لیست ادمین: ' + (e && e.message ? e.message : String(e)),
-          reply_markup: ownerKeyboard(),
+          text: '⚠️ خواندن فهرست ادمین‌ها ناموفق بود؛ این خطا به معنی خالی بودن فهرست نیست.\n' +
+            String((e && e.message) || e).slice(0, 180),
+          reply_markup: await roleKb(userId),
         });
       }
       return;
