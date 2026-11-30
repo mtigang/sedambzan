@@ -21,7 +21,7 @@ async function ensureAdminIndexes() {
   if (!_adminIndexesPromise) {
     _adminIndexesPromise = (async function () {
       const statements = [
-        sql`CREATE INDEX IF NOT EXISTS idx_channel_admins_channel_user ON channel_admins(channel_key, user_id)`,
+        sql`CREATE INDEX IF NOT EXISTS idx_channel_admins_channel_user ON channel_admins(channel_key, id, user_id)`,
         sql`CREATE INDEX IF NOT EXISTS idx_channel_admins_user_channel ON channel_admins(user_id, channel_key)`,
         sql`CREATE INDEX IF NOT EXISTS idx_shifts_admin_channel_status ON shifts(admin_id, channel_key, status)`
       ];
