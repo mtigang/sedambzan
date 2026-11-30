@@ -1835,7 +1835,9 @@ export async function addChannelAdmin(userId, channelKey) {
   }
 
   try { await settingSet('admin_removed:' + ck + ':' + uid, '0'); } catch (_e) {}
-  try { await settingSet('admin_since:' + ck + ':' + uid, String(Date.now())); } catch (_e) {}
+  if (!already) {
+    try { await settingSet('admin_since:' + ck + ':' + uid, String(Date.now())); } catch (_e) {}
+  }
 
   try {
     let keepSl = false;
@@ -1955,9 +1957,11 @@ export async function recoverAdminsFromHistory() {
       cursors: { settings: '', shifts: 0, messages: 0, sub_leaders: 0 },
       done: { settings: false, shifts: false, messages: false, sub_leaders: false },
       stats: { fromSettings: 0, fromShifts: 0, fromMessages: 0, subLeaders: 0, pairs: 0, added: 0, already: 0, failed: 0, skippedRemoved: 0 },
+      pending: [],
       complete: false
     };
   }
+  if (!Array.isArray(progress.pending)) progress.pending = [];
   const pairs = Object.create(null);
   const errors = [];
   const dbOk = {};
@@ -2052,10 +2056,18 @@ export async function recoverAdminsFromHistory() {
   }
   const keys = Object.keys(pairs);
   progress.stats.pairs += keys.length;
+  const queued = Object.create(null);
+  for (const item of progress.pending) queued[Number(item.uid) + '|' + String(item.ck)] = true;
   for (const key of keys) {
+    if (queued[key]) continue;
     const parts = key.split('|');
-    const uid = Number(parts[0]);
-    const ck = parts[1];
+    progress.pending.push({ uid: Number(parts[0]), ck: parts[1], attempts: 0 });
+    queued[key] = true;
+  }
+  const work = progress.pending.splice(0, 20);
+  for (const item of work) {
+    const uid = Number(item.uid);
+    const ck = String(item.ck || '');
     try {
       const removed = await settingGet('admin_removed:' + ck + ':' + uid, '0');
       if (String(removed) === '1') {
@@ -2067,15 +2079,26 @@ export async function recoverAdminsFromHistory() {
         if (result.reason === 'already' || result.reason === 'owner') progress.stats.already++;
         else progress.stats.added++;
       } else {
-        progress.stats.failed++;
-        if (errors.length < 12) errors.push('add:' + uid + '@' + ck + ':' + ((result && result.reason) || 'failed'));
+        const reason = (result && result.reason) || 'failed';
+        if ((reason === 'read_fail' || reason === 'insert_fail') && Number(item.attempts || 0) < 2) {
+          item.attempts = Number(item.attempts || 0) + 1;
+          progress.pending.push(item);
+        } else {
+          progress.stats.failed++;
+        }
+        if (errors.length < 12) errors.push('add:' + uid + '@' + ck + ':' + reason);
       }
     } catch (e) {
-      progress.stats.failed++;
+      if (Number(item.attempts || 0) < 2) {
+        item.attempts = Number(item.attempts || 0) + 1;
+        progress.pending.push(item);
+      } else {
+        progress.stats.failed++;
+      }
       if (errors.length < 12) errors.push('add:' + uid + '@' + ck + ':' + String((e && e.message) || e).slice(0, 120));
     }
   }
-  progress.complete = Object.keys(progress.done).every(function (k) { return progress.done[k] === true; }) && errors.length === 0;
+  progress.complete = Object.keys(progress.done).every(function (k) { return progress.done[k] === true; }) && progress.pending.length === 0;
   try { await settingSet(progressKey, JSON.stringify(progress)); } catch (e) {
     errors.push('progress_save:' + String((e && e.message) || e).slice(0, 100));
     progress.complete = false;
