@@ -4883,19 +4883,22 @@ if (data.startsWith('own_shift:')) {
       // اگر جدول ادمین خالی است، از تاریخچه بازیابی کن
       let recoverNote = '';
       try {
-        const allCa = (await db.select().from(channelAdmins).all()) || [];
-        if (!allCa.length) {
-          const rec = await recoverAdminsFromHistory();
-          recoverNote =
-            '\n\n♻️ بازیابی خودکار: ' +
-            (rec.added || 0) +
-            ' ادمین از روی شیفت/تنظیمات بازگردانده شد' +
-            (rec.failed ? ' (ناموفق: ' + rec.failed + ')' : '') +
-            '.';
+        const rec = await recoverAdminsFromHistory();
+        recoverNote =
+          '\n\n♻️ بازیابی: ثبت ' +
+          (rec.added || 0) +
+          ' | ناموفق ' +
+          (rec.failed || 0) +
+          ' | جفت ' +
+          (rec.pairs || 0);
+        if (rec.report && rec.report.errors && rec.report.errors.length) {
+          recoverNote += '\nجزئیات: ' + rec.report.errors.slice(0, 3).join(' | ');
         }
       } catch (eRec) {
         console.error('recover on staff:admins', eRec);
-        recoverNote = '\n\n⚠️ بازیابی خودکار با خطا مواجه شد؛ افزودن دستی را امتحان کنید.';
+        recoverNote =
+          '\n\n⚠️ بازیابی خطا: ' +
+          String((eRec && (eRec.message || eRec.description)) || eRec).slice(0, 180);
       }
       await api.sendMessage({
         chat_id: cq.message.chat.id,

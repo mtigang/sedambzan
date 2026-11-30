@@ -2766,14 +2766,23 @@ let note =
           chat_id: chatId,
           text:
             '♻️ بازیابی ادمین از تاریخچه انجام شد.\n' +
-            'جفت‌های یافت‌شده: ' +
+            'جفت: ' +
             (rec.pairs || 0) +
             '\nثبت موفق: ' +
             (rec.added || 0) +
             '\nناموفق: ' +
             (rec.failed || 0) +
-            '\nساب‌لیدر فعال بازگردانی: ' +
+            '\nساب‌لیدر: ' +
             ((rec.report && rec.report.subLeaders) || 0) +
+            '\nنقش admin در users: ' +
+            ((rec.report && rec.report.fromUsers) || 0) +
+            '\nاز شیفت: ' +
+            ((rec.report && rec.report.fromShifts) || 0) +
+            '\nاز پیام: ' +
+            ((rec.report && rec.report.fromMessages) || 0) +
+            (rec.report && rec.report.errors && rec.report.errors.length
+              ? '\nخطاها: ' + rec.report.errors.slice(0, 5).join(' | ')
+              : '') +
             '\n\nاز «👥 ادمین‌ها» لیست هر کانال را چک کنید.',
           reply_markup: await roleKb(userId),
         });
