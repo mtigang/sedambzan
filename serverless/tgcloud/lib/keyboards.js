@@ -741,36 +741,30 @@ export function shiftSlotsInline(channelKey, takenMap, myStarts, slotsOverride, 
   return sanitizeMarkup({ inline_keyboard: rows });
 }
 
-export function adminListInline(admins, channelKey) {
+export function adminListInline(admins, channelKey, page = 0, hasNext = false) {
   const rows = [];
   const ck = String(channelKey || '');
-  for (const a of admins) {
-    const name = String(a.display || a.userId || 'کاربر').slice(0, 40);
+  const p = Math.max(0, Math.floor(Number(page) || 0));
+  const list = Array.isArray(admins) ? admins.slice(0, 10) : [];
+  for (const a of list) {
+    const uid = Number(a.userId ?? a.user_id);
+    if (!Number.isSafeInteger(uid) || uid <= 0) continue;
+    const name = String(a.display || uid || 'کاربر').slice(0, 40);
     rows.push([
-      { text: btnText(name, 'کاربر'), callback_data: 'uv:' + a.userId, style: 'primary' },
-      {
-        text: 'حذف',
-        callback_data: 'adel:' + ck + ':' + a.userId,
-        style: 'danger',
-      },
+      { text: btnText(name, 'کاربر'), callback_data: 'uv:' + uid, style: 'primary' },
+      { text: 'حذف', callback_data: 'adel:' + ck + ':' + uid + ':' + p, style: 'danger' },
     ]);
   }
+  const nav = [];
+  if (p > 0) nav.push({ text: '◀️ قبلی', callback_data: 'alist:' + ck + ':' + (p - 1), style: 'primary' });
+  if (hasNext) nav.push({ text: 'بعدی ▶️', callback_data: 'alist:' + ck + ':' + (p + 1), style: 'primary' });
+  if (nav.length) rows.push(nav);
   rows.push([
     { text: 'افزودن ادمین', callback_data: 'aadd:' + ck, style: 'success' },
     { text: 'حذف دسته‌جمعی', callback_data: 'abulkdel:' + ck, style: 'danger' },
   ]);
-  rows.push([
-    { text: 'افزودن دسته‌جمعی', callback_data: 'abulk:' + ck, style: 'primary' },
-  ]);
-  if (admins && admins.length) {
-    rows.push([
-      {
-        text: '🗑 حذف همه ادمین‌های این کانال',
-        callback_data: 'adel_all_ask:' + ck,
-        style: 'danger',
-      },
-    ]);
-  }
+  rows.push([{ text: 'افزودن دسته‌جمعی', callback_data: 'abulk:' + ck, style: 'primary' }]);
+  if (list.length) rows.push([{ text: '🗑 حذف همه ادمین‌های این کانال', callback_data: 'adel_all_ask:' + ck, style: 'danger' }]);
   return sanitizeMarkup({ inline_keyboard: rows });
 }
 
