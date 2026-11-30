@@ -17,8 +17,8 @@ export async function upsertUser(from) {
   if (existing && existing.length) {
     const keepRole = isOwner(from.id)
       ? 'owner'
-      : existing[0].role === 'admin'
-        ? 'admin'
+      : existing[0].role === 'admin' || existing[0].role === 'subleader'
+        ? existing[0].role
         : existing[0].role || 'user';
     await db
       .update(users)
@@ -108,4 +108,17 @@ export async function setBlocked(userId, blocked) {
 export async function getUser(userId) {
   const rows = await db.select().from(users).where(eq(users.userId, userId)).all();
   return rows && rows[0] ? rows[0] : null;
+}
+
+/** لیست کاربران مسدود (blocked=1) — محدود برای جلوگیری از timeout */
+export async function listBlockedUsers(limit) {
+  const lim = Math.max(1, Math.min(Number(limit) || 80, 150));
+  try {
+    const rows =
+      (await db.select().from(users).where(eq(users.blocked, 1)).limit(lim).all()) || [];
+    return rows;
+  } catch (e) {
+    console.error('listBlockedUsers', e);
+    return [];
+  }
 }

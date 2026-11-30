@@ -1824,40 +1824,45 @@ export async function addChannelAdmin(userId, channelKey) {
 
   let exists = false;
   try {
-    const rows =
-      (await db
-        .select()
-        .from(channelAdmins)
-        .where(and(eq(channelAdmins.userId, uid), eq(channelAdmins.channelKey, ck)))
-        .all()) || [];
-    exists = rows.length > 0;
+    const all = (await db.select().from(channelAdmins).all()) || [];
+    for (let i = 0; i < all.length; i++) {
+      const r = all[i];
+      const rid = Number(r.userId ?? r.user_id);
+      const rck = normalizeChannelKey(r.channelKey ?? r.channel_key) || String(r.channelKey ?? r.channel_key || '');
+      if (rid === uid && (rck === ck || String(r.channelKey ?? r.channel_key) === ck)) {
+        exists = true;
+        // نرمال‌سازی کلید ذخیره‌شده
+        try {
+          if (r.id != null && String(r.channelKey ?? r.channel_key) !== ck) {
+            await db.update(channelAdmins).set({ channelKey: ck }).where(eq(channelAdmins.id, r.id)).run();
+          }
+        } catch (_eN) {}
+        break;
+      }
+    }
   } catch (e) {
     console.error('addChannelAdmin exists', e);
-    try {
-      const all = (await db.select().from(channelAdmins).all()) || [];
-      exists = all.some(function (r) {
-        return Number(r.userId ?? r.user_id) === uid && String(r.channelKey ?? r.channel_key) === ck;
-      });
-    } catch (e2) {
-      console.error('addChannelAdmin list fallback', e2);
-    }
   }
 
   if (!exists) {
     try {
       await db.insert(channelAdmins).values({ userId: uid, channelKey: ck }).run();
+      exists = true;
     } catch (e) {
       console.error('addChannelAdmin insert', e);
-      // ممکن است رکورد از قبل باشد
+      // unique / race — دوباره اسکن
       try {
-        const again =
-          (await db
-            .select()
-            .from(channelAdmins)
-            .where(and(eq(channelAdmins.userId, uid), eq(channelAdmins.channelKey, ck)))
-            .all()) || [];
-        if (!again.length) return { ok: false, reason: 'insert_fail' };
-        exists = true;
+        const all2 = (await db.select().from(channelAdmins).all()) || [];
+        const hit = all2.some(function (r) {
+          return Number(r.userId ?? r.user_id) === uid &&
+            (normalizeChannelKey(r.channelKey ?? r.channel_key) === ck ||
+              String(r.channelKey ?? r.channel_key) === ck);
+        });
+        if (hit) {
+          exists = true;
+        } else {
+          return { ok: false, reason: 'insert_fail' };
+        }
       } catch (_e3) {
         return { ok: false, reason: 'insert_fail' };
       }
@@ -1867,10 +1872,16 @@ export async function addChannelAdmin(userId, channelKey) {
     } catch (_e) {}
   }
 
+  // نقش را قطعی admin کن (مگر owner/subleader فعال)
   try {
+    let keepSl = false;
+    try {
+      const sl = (await db.select().from(subLeaders).where(eq(subLeaders.userId, uid)).all()) || [];
+      if (sl[0] && String(sl[0].status) === 'active') keepSl = true;
+    } catch (_e) {}
     const u = await getUser(uid);
     if (u) {
-      if (u.role !== 'owner' && u.role !== 'admin' && u.role !== 'subleader') {
+      if (!isOwner(uid) && !keepSl && String(u.role) !== 'admin') {
         await db.update(users).set({ role: 'admin' }).where(eq(users.userId, uid)).run();
       }
     } else {
@@ -1888,7 +1899,7 @@ export async function addChannelAdmin(userId, channelKey) {
   } catch (e) {
     console.error('addChannelAdmin role', e);
   }
-  return { ok: true, reason: exists ? 'already' : 'added', channelKey: ck, userId: uid };
+  return { ok: true, reason: exists ? 'added_or_exists' : 'added', channelKey: ck, userId: uid };
 }
 
 export async function removeChannelAdmin(userId, channelKey) {
@@ -1955,12 +1966,18 @@ export async function removeChannelAdmin(userId, channelKey) {
 
 export async function listAdminsByChannel(channelKey) {
   try {
+    const want = normalizeChannelKey(channelKey) || String(channelKey || '');
     const all = (await db.select().from(channelAdmins).all()) || [];
-    const rows = all.filter((r) => r.channelKey === channelKey || r.channel_key === channelKey);
+    const rows = all.filter(function (r) {
+      const rk = normalizeChannelKey(r.channelKey ?? r.channel_key) || String(r.channelKey ?? r.channel_key || '');
+      return rk === want || String(r.channelKey ?? r.channel_key) === String(channelKey);
+    });
     const out = [];
+    const seen = {};
     for (const r of rows) {
-      const uid = r.userId ?? r.user_id;
-      if (!uid) continue;
+      const uid = Number(r.userId ?? r.user_id);
+      if (!uid || seen[uid]) continue;
+      seen[uid] = 1;
       let u = null;
       try { u = await getUser(uid); } catch (_) {}
       out.push({ userId: uid, display: displayName(u, uid), user: u });
@@ -1970,6 +1987,116 @@ export async function listAdminsByChannel(channelKey) {
     console.error('listAdminsByChannel', channelKey, e);
     return [];
   }
+}
+
+/**
+ * بازیابی ادمین‌ها پس از خالی شدن channel_admins.
+ * منابع: settings (admin_since)، جدول shifts، نقش users=admin.
+ * ساب‌لیدرهای inactive را دوباره active نمی‌کند مگر رکورد sub_leaders موجود باشد.
+ */
+export async function recoverAdminsFromHistory() {
+  const report = { fromSettings: 0, fromShifts: 0, fromRoles: 0, subLeaders: 0, errors: 0 };
+  const pairs = {}; // uid|ck
+
+  // 1) admin_since:channelKey:userId
+  try {
+    const allSet = (await db.select().from(settings).all()) || [];
+    for (let i = 0; i < allSet.length; i++) {
+      const k = String(allSet[i].key || '');
+      if (k.indexOf('admin_since:') !== 0) continue;
+      const parts = k.split(':');
+      if (parts.length < 3) continue;
+      const ck = normalizeChannelKey(parts[1]) || parts[1];
+      const uid = Number(parts[2]);
+      if (!uid || !ck || isOwner(uid)) continue;
+      // اگر صریحاً removed باشد رد کن
+      try {
+        const rm = await settingGet('admin_removed:' + ck + ':' + uid, '0');
+        if (String(rm) === '1') continue;
+      } catch (_e) {}
+      pairs[uid + '|' + ck] = 1;
+      report.fromSettings++;
+    }
+  } catch (e) {
+    console.error('recover settings', e);
+    report.errors++;
+  }
+
+  // 2) shifts — هر ادمینی که شیفت داشته
+  try {
+    const allSh = (await db.select().from(shifts).all()) || [];
+    for (let i = 0; i < allSh.length; i++) {
+      const s = allSh[i];
+      const uid = Number(s.adminId ?? s.admin_id);
+      const ck = normalizeChannelKey(s.channelKey ?? s.channel_key) || String(s.channelKey ?? s.channel_key || '');
+      if (!uid || !ck || isOwner(uid)) continue;
+      pairs[uid + '|' + ck] = 1;
+      report.fromShifts++;
+    }
+  } catch (e) {
+    console.error('recover shifts', e);
+    report.errors++;
+  }
+
+  // 3) users.role === admin → همه کانال‌های DEFAULT (احتیاط: فقط اگر هیچ جفتی از بالا نبود برای این uid)
+  try {
+    const allU = (await db.select().from(users).all()) || [];
+    for (let i = 0; i < allU.length; i++) {
+      const u = allU[i];
+      const uid = Number(u.userId ?? u.user_id);
+      if (!uid || isOwner(uid)) continue;
+      if (String(u.role) !== 'admin') continue;
+      let hasAny = false;
+      for (const k of Object.keys(pairs)) {
+        if (k.indexOf(String(uid) + '|') === 0) {
+          hasAny = true;
+          break;
+        }
+      }
+      if (hasAny) continue;
+      // بدون کانال مشخص — به همه کانال‌های پیش‌فرض اضافه نکن؛ فقط شمارش
+      report.fromRoles++;
+    }
+  } catch (e) {
+    console.error('recover roles', e);
+  }
+
+  let added = 0;
+  let failed = 0;
+  const keys = Object.keys(pairs);
+  for (let i = 0; i < keys.length; i++) {
+    const p = keys[i].split('|');
+    const uid = Number(p[0]);
+    const ck = p[1];
+    try {
+      const res = await addChannelAdmin(uid, ck);
+      if (res && res.ok) added++;
+      else failed++;
+    } catch (_e) {
+      failed++;
+    }
+  }
+
+  // ساب‌لیدر: اگر رکورد active بود نقش را برگردان
+  try {
+    const sls = (await db.select().from(subLeaders).all()) || [];
+    for (let i = 0; i < sls.length; i++) {
+      const s = sls[i];
+      if (String(s.status) !== 'active') continue;
+      const uid = Number(s.userId ?? s.user_id);
+      if (!uid || isOwner(uid)) continue;
+      try {
+        await db.update(users).set({ role: 'subleader' }).where(eq(users.userId, uid)).run();
+        report.subLeaders++;
+        const ck = normalizeChannelKey(s.channelKey ?? s.channel_key);
+        if (ck) await addChannelAdmin(uid, ck);
+      } catch (_e) {}
+    }
+  } catch (e) {
+    console.error('recover subleaders', e);
+  }
+
+  return { ok: true, pairs: keys.length, added: added, failed: failed, report: report };
 }
 
 /** همگام‌سازی از گروه ادمین — getChatAdministrators + ثبت */

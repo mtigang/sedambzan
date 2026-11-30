@@ -166,6 +166,7 @@ import {
   getRole,
   adminChannels,
   addChannelAdmin,
+  recoverAdminsFromHistory,
   findChannelMessageByInternalId,
   shiftPickChannels,
   normalizeChannelKey,
@@ -2757,6 +2758,36 @@ let note =
     }
 
 
+
+    if (owner && text === '♻️ بازیابی ادمین‌ها از تاریخچه') {
+      try {
+        const rec = await recoverAdminsFromHistory();
+        await api.sendMessage({
+          chat_id: chatId,
+          text:
+            '♻️ بازیابی ادمین از تاریخچه انجام شد.\n' +
+            'جفت‌های یافت‌شده: ' +
+            (rec.pairs || 0) +
+            '\nثبت موفق: ' +
+            (rec.added || 0) +
+            '\nناموفق: ' +
+            (rec.failed || 0) +
+            '\nساب‌لیدر فعال بازگردانی: ' +
+            ((rec.report && rec.report.subLeaders) || 0) +
+            '\n\nاز «👥 ادمین‌ها» لیست هر کانال را چک کنید.',
+          reply_markup: await roleKb(userId),
+        });
+      } catch (e) {
+        console.error('recoverAdminsFromHistory', e);
+        await api.sendMessage({
+          chat_id: chatId,
+          text: 'خطا در بازیابی: ' + String((e && e.message) || e).slice(0, 150),
+          reply_markup: await roleKb(userId),
+        });
+      }
+      return;
+    }
+
     if (owner && text.startsWith('ادمین‌های ')) {
       try {
         const title = text.replace('ادمین‌های ', '').trim();
@@ -2774,7 +2805,13 @@ let note =
         } catch (e) {
           console.error('sync before list', e);
         }
-        const ads = await listAdminsByChannel(entry.key);
+        let ads = await listAdminsByChannel(entry.key);
+        if (!ads.length) {
+          try {
+            await recoverAdminsFromHistory();
+            ads = await listAdminsByChannel(entry.key);
+          } catch (_eR) {}
+        }
         await api.sendMessage({
           chat_id: chatId,
           text:
@@ -2782,7 +2819,9 @@ let note =
             entry.title +
             '»\nتعداد: ' +
             ads.length +
-            (ads.length ? '\nروی اسم بزنید تا پیوی باز شود.' : '\n(خالی — همگام‌سازی یا افزودن دستی)'),
+            (ads.length
+              ? '\nروی اسم بزنید تا پیوی باز شود.'
+              : '\n(خالی — «♻️ بازیابی ادمین‌ها از تاریخچه» یا افزودن دستی با آیدی عددی)'),
           reply_markup: sanitizeMarkup(adminListInline(ads, entry.key)),
         });
       } catch (e) {
@@ -2826,10 +2865,23 @@ let note =
           const res = await addChannelAdmin(id, chKey);
           if (res && res.ok) {
             ok++;
-            details.push('✅ ' + id + (res.reason === 'already' ? ' (از قبل بود)' : ''));
+            details.push(
+              '✅ ' +
+                id +
+                (res.reason === 'already' || res.reason === 'added_or_exists' ? ' (ثبت/موجود)' : '')
+            );
           } else {
             fail++;
-            details.push('❌ ' + id + ' — ' + ((res && res.reason) || 'خطا'));
+            const why = (res && res.reason) || 'خطا';
+            const fa =
+              why === 'blocked'
+                ? 'کاربر بلاک است'
+                : why === 'bad_args'
+                  ? 'آیدی یا کانال نامعتبر'
+                  : why === 'insert_fail'
+                    ? 'خطا در ثبت دیتابیس — دوباره تلاش کنید'
+                    : why;
+            details.push('❌ ' + id + ' — ' + fa);
           }
         } catch (e) {
           fail++;
@@ -2931,7 +2983,13 @@ let note =
         } else {
           await api.sendMessage({
             chat_id: chatId,
-            text: '❌ افزودن ناموفق: ' + ((res && res.reason) || 'خطا'),
+            text: '❌ افزودن ناموفق: ' + (
+              (res && res.reason) === 'blocked'
+                ? 'کاربر بلاک است'
+                : (res && res.reason) === 'insert_fail'
+                  ? 'خطا در ثبت دیتابیس — با آیدی عددی دوباره تلاش کنید'
+                  : ((res && res.reason) || 'خطا')
+            ),
             reply_markup: await roleKb(userId),
           });
         }

@@ -40,6 +40,7 @@ import {
   findChannelMessageByInternalId,
   activeShiftAdmins,
   addChannelAdmin,
+  recoverAdminsFromHistory,
   getRole,
   decideMessage,
   loadUserMessages,
@@ -4879,14 +4880,32 @@ if (data.startsWith('own_shift:')) {
         return;
       }
       await api.answerCallbackQuery({ callback_query_id: cq.id });
+      // اگر جدول ادمین خالی است، از تاریخچه بازیابی کن
+      let recoverNote = '';
+      try {
+        const allCa = (await db.select().from(channelAdmins).all()) || [];
+        if (!allCa.length) {
+          const rec = await recoverAdminsFromHistory();
+          recoverNote =
+            '\n\n♻️ بازیابی خودکار: ' +
+            (rec.added || 0) +
+            ' ادمین از روی شیفت/تنظیمات بازگردانده شد' +
+            (rec.failed ? ' (ناموفق: ' + rec.failed + ')' : '') +
+            '.';
+        }
+      } catch (eRec) {
+        console.error('recover on staff:admins', eRec);
+        recoverNote = '\n\n⚠️ بازیابی خودکار با خطا مواجه شد؛ افزودن دستی را امتحان کنید.';
+      }
       await api.sendMessage({
         chat_id: cq.message.chat.id,
-        text: 'کانال ادمین‌ها را انتخاب کنید:',
+        text: 'کانال ادمین‌ها را انتخاب کنید:' + recoverNote,
         reply_markup: {
           keyboard: [
             ...Object.values(DEFAULT_CHANNELS).map(function (c) {
               return [{ text: 'ادمین‌های ' + (c.title || c.key) }];
             }),
+            [{ text: '♻️ بازیابی ادمین‌ها از تاریخچه' }],
             [{ text: '◀️ بازگشت' }],
           ],
           resize_keyboard: true,
