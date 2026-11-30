@@ -979,8 +979,10 @@ if (data.startsWith('ban_user:')) {
       let ads = [];
       try {
         ads = await listAdminsByChannel(ck);
-      } catch (_e) {
-        ads = [];
+      } catch (eList) {
+        console.error('adel_all_ask list', eList);
+        await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'خواندن لیست ناموفق بود؛ حذف لغو شد.', show_alert: true });
+        return;
       }
       const title = (DEFAULT_CHANNELS[ck] && DEFAULT_CHANNELS[ck].title) || ck;
       await api.answerCallbackQuery({ callback_query_id: cq.id });
@@ -1026,17 +1028,15 @@ if (data.startsWith('ban_user:')) {
       } catch (_e) {}
       if (ck && DEFAULT_CHANNELS[ck]) {
         try {
-          const ads = await listAdminsByChannel(ck);
+          const pageData = await listAdminsByChannelPage(ck, 0);
           await api.sendMessage({
             chat_id: cq.message.chat.id,
-            text:
-              '👮 ادمین‌های «' +
-              ((DEFAULT_CHANNELS[ck] && DEFAULT_CHANNELS[ck].title) || ck) +
-              '»\nتعداد: ' +
-              ads.length,
-            reply_markup: sanitizeMarkup(adminListInline(ads, ck)),
+            text: '👮 ادمین‌های «' + (DEFAULT_CHANNELS[ck].title || ck) + '»\nصفحه ۱ | نمایش ' + pageData.admins.length + ' نفر',
+            reply_markup: sanitizeMarkup(adminListInline(pageData.admins, ck, 0, pageData.hasNext)),
           });
-        } catch (_e) {}
+        } catch (eList) {
+          await api.sendMessage({ chat_id: cq.message.chat.id, text: '⚠️ خواندن فهرست ناموفق بود: ' + String((eList && eList.message) || eList).slice(0, 140) });
+        }
       }
       return;
     }
@@ -1051,35 +1051,33 @@ if (data.startsWith('ban_user:')) {
         await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'کانال نامعتبر', show_alert: true });
         return;
       }
-      await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'در حال حذف…' });
       let ads = [];
       try {
         ads = await listAdminsByChannel(ck);
-      } catch (_e) {
-        ads = [];
+      } catch (eList) {
+        console.error('adel_all_yes list', eList);
+        await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'خواندن لیست ناموفق بود؛ هیچ ادمینی حذف نشد.', show_alert: true });
+        return;
       }
+      await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'در حال حذف…' });
       let ok = 0;
       let fail = 0;
       for (const a of ads) {
         const uid = Number(a.userId || a.user_id);
-        if (!uid) {
-          fail++;
-          continue;
-        }
+        if (!uid) { fail++; continue; }
         try {
-          await removeChannelAdmin(uid, ck);
-          ok++;
+          const result = await removeChannelAdmin(uid, ck);
+          if (result && result.ok) ok++;
+          else fail++;
         } catch (e) {
           console.error('adel_all_yes', uid, e);
           fail++;
         }
       }
-      let left = [];
-      try {
-        left = await listAdminsByChannel(ck);
-      } catch (_e) {
-        left = [];
-      }
+      let pageData = null;
+      let leftReadFailed = false;
+      try { pageData = await listAdminsByChannelPage(ck, 0); }
+      catch (eLeft) { leftReadFailed = true; console.error('adel_all_yes verify', eLeft); }
       const title = (DEFAULT_CHANNELS[ck] && DEFAULT_CHANNELS[ck].title) || ck;
       const body =
         '🗑 حذف همه ادمین‌های «' +
@@ -1089,7 +1087,7 @@ if (data.startsWith('ban_user:')) {
         ok +
         (fail ? '\n❌ خطا: ' + fail : '') +
         '\nباقی‌مانده: ' +
-        left.length;
+        (leftReadFailed ? 'نامشخص (خطای خواندن)' : (pageData.admins.length + (pageData.hasNext ? ' یا بیشتر' : '')));
       try {
         await api.editMessageText({
           chat_id: cq.message.chat.id,
@@ -1102,8 +1100,8 @@ if (data.startsWith('ban_user:')) {
       try {
         await api.sendMessage({
           chat_id: cq.message.chat.id,
-          text: '👮 ادمین‌های «' + title + '»\nتعداد: ' + left.length,
-          reply_markup: sanitizeMarkup(adminListInline(left, ck)),
+          text: leftReadFailed ? '⚠️ حذف انجام شد، اما خواندن فهرست باقی‌مانده ناموفق بود.' : '👮 ادمین‌های «' + title + '»\nصفحه ۱ | نمایش ' + pageData.admins.length + ' نفر',
+          reply_markup: leftReadFailed ? { inline_keyboard: [] } : sanitizeMarkup(adminListInline(pageData.admins, ck, 0, pageData.hasNext)),
         });
       } catch (_e) {}
       return;
