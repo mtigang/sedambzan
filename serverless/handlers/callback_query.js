@@ -28,6 +28,7 @@ import {
   getActiveSubLeaderChannel,
   removeChannelAdmin,
   listAdminsByChannel,
+  listAdminsByChannelPage,
   syncAdminsFromGroup,
   postToChannel,
   toBoldHtml,
@@ -2907,6 +2908,41 @@ if (data === 'review_next' || data.startsWith('review_next:')) {
     }
 
 
+    if (data.startsWith('alist:')) {
+      if (!isOwner(userId)) {
+        await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'فقط مالک', show_alert: true });
+        return;
+      }
+      const parts = data.split(':');
+      const channelKey = parts[1] || '';
+      const page = Math.max(0, Math.floor(Number(parts[2]) || 0));
+      if (!channelKey || !DEFAULT_CHANNELS[channelKey]) {
+        await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'کانال نامعتبر', show_alert: true });
+        return;
+      }
+      try {
+        const pageData = await listAdminsByChannelPage(channelKey, page);
+        const admins = pageData.admins || [];
+        await api.answerCallbackQuery({ callback_query_id: cq.id });
+        await api.editMessageText({
+          chat_id: cq.message.chat.id,
+          message_id: cq.message.message_id,
+          text:
+            '👮 ادمین‌های «' + (DEFAULT_CHANNELS[channelKey].title || channelKey) + '»\n' +
+            'صفحه ' + (page + 1) + ' | نمایش ' + admins.length + ' نفر',
+          reply_markup: sanitizeMarkup(adminListInline(admins, channelKey, page, pageData.hasNext))
+        });
+      } catch (e) {
+        console.error('admin list page', e);
+        await api.answerCallbackQuery({
+          callback_query_id: cq.id,
+          text: 'خطا در خواندن صفحه: ' + String((e && e.message) || e).slice(0, 100),
+          show_alert: true
+        });
+      }
+      return;
+    }
+
     if (data.startsWith('adel:')) {
       if (!isOwner(userId)) {
         await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'فقط مالک', show_alert: true });
@@ -2915,23 +2951,22 @@ if (data === 'review_next' || data.startsWith('review_next:')) {
       const parts = data.split(':');
       const channelKey = parts[1];
       const tid = parts[2];
+      const page = Math.max(0, Math.floor(Number(parts[3]) || 0));
       await api.answerCallbackQuery({ callback_query_id: cq.id });
       let adminName = String(tid);
       try {
         const u = await getUser(Number(tid));
         adminName = displayName(u, tid);
-      } catch (_) {}
+      } catch (_e) {}
       await api.sendMessage({
         chat_id: cq.message.chat.id,
         text: 'آیا از حذف ادمین «' + adminName + '» مطمئن هستید؟',
         reply_markup: sanitizeMarkup({
-          inline_keyboard: [
-            [
-              { text: 'تأیید حذف', callback_data: 'adel_yes:' + channelKey + ':' + tid, style: 'danger' },
-              { text: 'انصراف', callback_data: 'adel_no:' + channelKey, style: 'primary' },
-            ],
-          ],
-        }),
+          inline_keyboard: [[
+            { text: 'تأیید حذف', callback_data: 'adel_yes:' + channelKey + ':' + tid + ':' + page, style: 'danger' },
+            { text: 'انصراف', callback_data: 'adel_no:' + channelKey + ':' + page, style: 'primary' }
+          ]]
+        })
       });
       return;
     }
@@ -2944,31 +2979,30 @@ if (data === 'review_next' || data.startsWith('review_next:')) {
       const parts = data.split(':');
       const channelKey = parts[1];
       const tid = parts[2];
-      await removeChannelAdmin(Number(tid), channelKey);
-      const ads = await listAdminsByChannel(channelKey);
-      await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'حذف شد' });
-      try {
-        await api.editMessageText({
-          chat_id: cq.message.chat.id,
-          message_id: cq.message.message_id,
-          text:
-            '👮 ادمین‌های «' +
-            (DEFAULT_CHANNELS[channelKey]?.title || channelKey) +
-            '»\nتعداد: ' +
-            ads.length,
-          reply_markup: sanitizeMarkup(adminListInline(ads, channelKey)),
+      let page = Math.max(0, Math.floor(Number(parts[3]) || 0));
+      const removed = await removeChannelAdmin(Number(tid), channelKey);
+      if (!removed || !removed.ok) {
+        await api.answerCallbackQuery({
+          callback_query_id: cq.id,
+          text: 'حذف ناموفق: ' + String((removed && (removed.detail || removed.reason)) || 'خطای دیتابیس').slice(0, 120),
+          show_alert: true
         });
-      } catch (_) {
-        await api.sendMessage({
-          chat_id: cq.message.chat.id,
-          text:
-            '👮 ادمین‌های «' +
-            (DEFAULT_CHANNELS[channelKey]?.title || channelKey) +
-            '»\nتعداد: ' +
-            ads.length,
-          reply_markup: sanitizeMarkup(adminListInline(ads, channelKey)),
-        });
+        return;
       }
+      let pageData = await listAdminsByChannelPage(channelKey, page);
+      if (!pageData.admins.length && page > 0) {
+        page--;
+        pageData = await listAdminsByChannelPage(channelKey, page);
+      }
+      await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'حذف شد' });
+      await api.editMessageText({
+        chat_id: cq.message.chat.id,
+        message_id: cq.message.message_id,
+        text:
+          '👮 ادمین‌های «' + (DEFAULT_CHANNELS[channelKey]?.title || channelKey) + '»\n' +
+          'صفحه ' + (page + 1) + ' | نمایش ' + pageData.admins.length + ' نفر',
+        reply_markup: sanitizeMarkup(adminListInline(pageData.admins, channelKey, page, pageData.hasNext))
+      });
       return;
     }
 
@@ -2977,21 +3011,19 @@ if (data === 'review_next' || data.startsWith('review_next:')) {
         await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'فقط مالک', show_alert: true });
         return;
       }
-      const channelKey = data.split(':')[1];
-      const ads = await listAdminsByChannel(channelKey);
+      const parts = data.split(':');
+      const channelKey = parts[1];
+      const page = Math.max(0, Math.floor(Number(parts[2]) || 0));
+      const pageData = await listAdminsByChannelPage(channelKey, page);
       await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'لغو شد' });
-      try {
-        await api.editMessageText({
-          chat_id: cq.message.chat.id,
-          message_id: cq.message.message_id,
-          text:
-            '👮 ادمین‌های «' +
-            (DEFAULT_CHANNELS[channelKey]?.title || channelKey) +
-            '»\nتعداد: ' +
-            ads.length,
-          reply_markup: sanitizeMarkup(adminListInline(ads, channelKey)),
-        });
-      } catch (_) {}
+      await api.editMessageText({
+        chat_id: cq.message.chat.id,
+        message_id: cq.message.message_id,
+        text:
+          '👮 ادمین‌های «' + (DEFAULT_CHANNELS[channelKey]?.title || channelKey) + '»\n' +
+          'صفحه ' + (page + 1) + ' | نمایش ' + pageData.admins.length + ' نفر',
+        reply_markup: sanitizeMarkup(adminListInline(pageData.admins, channelKey, page, pageData.hasNext))
+      });
       return;
     }
 
@@ -4874,56 +4906,70 @@ if (data.startsWith('own_shift:')) {
 
 
 
+    if (data === 'admin_recover_next') {
+      if (!isOwner(userId)) {
+        await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'فقط مالک', show_alert: true });
+        return;
+      }
+      await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'در حال بررسی مرحله بعد…' });
+      try {
+        const rec = await recoverAdminsFromHistory();
+        const report = rec.report || {};
+        const dbOk = report.dbOk || {};
+        const errorText = report.errors && report.errors.length
+          ? '\nخطاها: ' + report.errors.slice(0, 5).join(' | ')
+          : '';
+        const body =
+          (rec.done ? '✅ بررسی تاریخچه به پایان رسید.' : '♻️ یک مرحله دیگر از بازیابی انجام شد.') +
+          '\nجفت‌های بررسی‌شده: ' + (rec.pairs || 0) +
+          '\nثبت جدید: ' + (rec.added || 0) +
+          '\nاز قبل موجود: ' + (rec.already || 0) +
+          '\nناموفق: ' + (rec.failed || 0) +
+          '\nردشده به‌علت حذف قبلی: ' + (report.skippedRemoved || 0) +
+          '\nمنابع: settings=' + (dbOk.settings || '-') +
+          ' | shifts=' + (dbOk.shifts || '-') +
+          ' | messages=' + (dbOk.messages || '-') +
+          ' | sub_leaders=' + (dbOk.sub_leaders || '-') +
+          errorText +
+          (rec.hasMore ? '\n\nبرای ادامه، دکمه زیر را بزنید.' : '\n\nبازیابی کامل شد.');
+        const markup = rec.hasMore
+          ? sanitizeMarkup({ inline_keyboard: [[{ text: 'ادامه بازیابی', callback_data: 'admin_recover_next', style: 'primary' }]] })
+          : { inline_keyboard: [] };
+        await api.editMessageText({
+          chat_id: cq.message.chat.id,
+          message_id: cq.message.message_id,
+          text: body,
+          reply_markup: markup
+        });
+      } catch (e) {
+        console.error('admin_recover_next', e);
+        await api.sendMessage({
+          chat_id: cq.message.chat.id,
+          text: '❌ ادامه بازیابی ناموفق بود؛ اطلاعاتی حذف نشد.\n' + String((e && e.message) || e).slice(0, 160)
+        });
+      }
+      return;
+    }
+
     if (data === 'staff:admins') {
       if (!isOwner(userId)) {
         await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'فقط مالک', show_alert: true });
         return;
       }
       await api.answerCallbackQuery({ callback_query_id: cq.id });
-      // اگر جدول ادمین خالی است، از تاریخچه بازیابی کن
-      let recoverNote = '';
-      try {
-        const rec = await recoverAdminsFromHistory();
-        recoverNote =
-          '\n\n♻️ بازیابی: جدید ' +
-          (rec.added || 0) +
-          ' | موجود ' +
-          (rec.already || 0) +
-          ' | ناموفق ' +
-          (rec.failed || 0) +
-          ' | جفت ' +
-          (rec.pairs || 0);
-        if (rec.report && rec.report.dbOk) {
-          recoverNote +=
-            '\nDB: ca=' +
-            (rec.report.dbOk.channel_admins || '-') +
-            ' users=' +
-            (rec.report.dbOk.users_admin || '-') +
-            ' shifts=' +
-            (rec.report.dbOk.shifts || '-');
-        }
-        if (rec.report && rec.report.errors && rec.report.errors.length) {
-          recoverNote += '\nجزئیات: ' + rec.report.errors.slice(0, 3).join(' | ');
-        }
-      } catch (eRec) {
-        console.error('recover on staff:admins', eRec);
-        recoverNote =
-          '\n\n⚠️ بازیابی خطا: ' +
-          String((eRec && (eRec.message || eRec.description)) || eRec).slice(0, 180);
-      }
       await api.sendMessage({
         chat_id: cq.message.chat.id,
-        text: 'کانال ادمین‌ها را انتخاب کنید:' + recoverNote,
+        text: 'کانال ادمین‌ها را انتخاب کنید:\nبرای بازیابی تاریخچه، گزینه «♻️ بازیابی ادمین‌ها از تاریخچه» را اجرا کنید.',
         reply_markup: {
           keyboard: [
             ...Object.values(DEFAULT_CHANNELS).map(function (c) {
               return [{ text: 'ادمین‌های ' + (c.title || c.key) }];
             }),
             [{ text: '♻️ بازیابی ادمین‌ها از تاریخچه' }],
-            [{ text: '◀️ بازگشت' }],
+            [{ text: '◀️ بازگشت' }]
           ],
-          resize_keyboard: true,
-        },
+          resize_keyboard: true
+        }
       });
       return;
     }
