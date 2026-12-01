@@ -2473,7 +2473,7 @@ if (data.startsWith('reject_menu:')) {
 
         let reqShift = null;
         try {
-          const all = (await db.select().from(shifts).all()) || [];
+          const all = (await db.select().from(shifts).where(eq(shifts.status, 'active')).limit(500).all()) || [];
           for (const s of all) {
             if (Number(s.adminId ?? s.admin_id) !== Number(requesterId)) continue;
             if (normalizeChannelKey(s.channelKey ?? s.channel_key) !== ck) continue;
@@ -4190,7 +4190,7 @@ if (data.startsWith('shift_cancel|') || data.startsWith('shift_cancel:')) {
               .all()) || [];
         } catch (e1) {
           try {
-            const all = (await db.select().from(shifts).all()) || [];
+            const all = (await db.select().from(shifts).where(eq(shifts.status, 'active')).limit(500).all()) || [];
             rows = all.filter(function (s) {
               return (
                 String(s.channelKey || s.channel_key || '') === String(channelKey) &&
@@ -4377,7 +4377,7 @@ if (data.startsWith('shift_cancel|') || data.startsWith('shift_cancel:')) {
           (DEFAULT_CHANNELS[channelKey] && DEFAULT_CHANNELS[channelKey].title) || channelKey;
         let all = [];
         try {
-          all = (await db.select().from(shifts).all()) || [];
+          all = (await db.select().from(shifts).where(eq(shifts.status, 'active')).limit(500).all()) || [];
         } catch (e) {
           console.error('own_shift_list ch select', e);
           await api.sendMessage({
@@ -4575,7 +4575,7 @@ if (data.startsWith('shift_cancel|') || data.startsWith('shift_cancel:')) {
           return;
         }
       }
-      const all = (await db.select().from(shifts).all()) || [];
+      const all = (await db.select().from(shifts).where(eq(shifts.status, 'active')).limit(500).all()) || [];
       const today = all.filter(function (s) {
         if (String(s.status) !== 'active') return false;
         if (
@@ -6118,7 +6118,7 @@ if (data.startsWith('sl_setch:')) {
         adminN = await countAnnounceAudience('admins');
       } catch (_e) {
         try {
-          const ads = (await db.select().from(channelAdmins).all()) || [];
+          const ads = (await db.select().from(channelAdmins).limit(800).all()) || [];
           const seen = {};
           for (const a of ads) {
             const id = Number(a.userId || a.user_id);
@@ -6389,7 +6389,7 @@ if (data.startsWith('sl_setch:')) {
       try {
         if (target === 'admins' || target === 'admin_fb') {
           try {
-            const ads = (await db.select().from(channelAdmins).all()) || [];
+            const ads = (await db.select().from(channelAdmins).limit(800).all()) || [];
             for (const a of ads) {
               const id = Number(a.userId || a.user_id);
               if (id && !seen[id]) {

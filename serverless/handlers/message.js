@@ -2513,7 +2513,7 @@ let note =
         const targets = new Set();
         const ckN = normalizeChannelKey(ck) || String(ck);
         try {
-          const rows = (await db.select().from(channelAdmins).all()) || [];
+          const rows = (await db.select().from(channelAdmins).limit(800).all()) || [];
           for (const r of rows) {
             const rck = normalizeChannelKey(r.channelKey ?? r.channel_key);
             if (String(rck) === String(ckN)) {
@@ -4377,7 +4377,7 @@ let note =
     if (owner && state?.kind === 'announce_wait_text_admins' && text) {
       try {
         await clearState(userId);
-        const ads = (await db.select().from(channelAdmins).all()) || [];
+        const ads = (await db.select().from(channelAdmins).limit(800).all()) || [];
         const seen = {};
         const ids = [];
         for (const a of ads) {
