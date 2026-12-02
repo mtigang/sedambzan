@@ -975,6 +975,91 @@ export async function isChannelQueueBusy(channelKey) {
   return (await settingGet('ch_queue:' + String(channelKey), '0')) === '1';
 }
 
+/** آستانه حالت شلوغ خودکار (بیشتر از این → شلوغ) */
+export const QUEUE_BUSY_AUTO_THRESHOLD = 300;
+
+/**
+ * شمارش سبک صف یک کانال: حداکثر limit+1 ردیف id می‌خواند.
+ * برای آستانه شلوغ کافی است و از COUNT کامل سنگین‌تر اجتناب می‌کند.
+ */
+export async function sampleChannelPendingCount(channelKey, limit) {
+  const ck = normalizeChannelKey(channelKey) || String(channelKey || '');
+  const lim = Math.max(1, Math.min(Number(limit) || 301, 500));
+  if (!ck) return null;
+  try {
+    const rows =
+      (await db
+        .select({ id: messages.id })
+        .from(messages)
+        .where(and(eq(messages.channelKey, ck), eq(messages.status, 'pending')))
+        .limit(lim)
+        .all()) || [];
+    return rows.length;
+  } catch (e) {
+    try {
+      // publishing هم جزو صف است
+      const rows2 =
+        (await db
+          .select({ id: messages.id })
+          .from(messages)
+          .where(eq(messages.channelKey, ck))
+          .limit(lim)
+          .all()) || [];
+      let n = 0;
+      for (let i = 0; i < rows2.length; i++) n++;
+      return n;
+    } catch (e2) {
+      console.error('sampleChannelPendingCount', ck, e2);
+      return null;
+    }
+  }
+}
+
+/**
+ * اگر pending کانال > 300 → شلوغ روشن؛ اگر < 300 → خاموش.
+ * در صورت خطای DB تغییری نمی‌دهد.
+ */
+export async function syncAutoQueueBusy(channelKey) {
+  const ck = normalizeChannelKey(channelKey) || String(channelKey || '');
+  if (!ck || !DEFAULT_CHANNELS[ck]) return { ok: false, reason: 'bad_channel' };
+  const threshold = QUEUE_BUSY_AUTO_THRESHOLD;
+  // limit = threshold+1 تا «بیشتر از ۳۰۰» مشخص شود
+  const n = await sampleChannelPendingCount(ck, threshold + 1);
+  if (n == null) return { ok: false, reason: 'count_fail', channelKey: ck };
+  let shouldBusy = n > threshold;
+  // اگر دقیقاً threshold+1 برگشت یعنی حداقل threshold+1 تا هست
+  const cur = await isChannelQueueBusy(ck);
+  if (shouldBusy === cur) {
+    return { ok: true, channelKey: ck, count: n, busy: cur, changed: false };
+  }
+  try {
+    await setChannelQueueBusy(ck, shouldBusy);
+    return { ok: true, channelKey: ck, count: n, busy: shouldBusy, changed: true };
+  } catch (e) {
+    return {
+      ok: false,
+      reason: 'set_fail',
+      channelKey: ck,
+      count: n,
+      error: String((e && e.message) || e).slice(0, 80),
+    };
+  }
+}
+
+/** همگام‌سازی شلوغی همه کانال‌ها (سبک) */
+export async function syncAutoQueueBusyAll() {
+  const out = [];
+  for (const ck of Object.keys(DEFAULT_CHANNELS || {})) {
+    try {
+      out.push(await syncAutoQueueBusy(ck));
+    } catch (e) {
+      out.push({ ok: false, channelKey: ck, error: String((e && e.message) || e).slice(0, 60) });
+    }
+  }
+  return out;
+}
+
+
 export const QUEUE_BUSY_TEXT =
   '⏳ صف پیام این کانال شلوغ است.\n\n' +
   'مدیریت موقتاً دریافت پیام جدید را برای این کانال بسته تا ادمین‌ها به صف برسند.\n' +
@@ -2426,17 +2511,15 @@ export async function getStatsDashboardText() {
       const n = Number(rows[0] && (rows[0].n ?? rows[0].count));
       return Number.isFinite(n) ? n : null;
     } catch (e) {
-      errors.push('count:' + st + ':' + String((e && e.message) || e).slice(0, 60));
+      errors.push('count:' + st);
       return null;
     }
   }
 
-  // شمارش‌های ساده — بدون اسکن کل جدول در JS
   let pe = await countByStatus('pending');
   let ap = await countByStatus('approved');
   let rj = await countByStatus('rejected');
   let pub = await countByStatus('publishing');
-  // publishing را جزو صف حساب کن
   let peTotal = pe;
   if (pe != null && pub != null) peTotal = pe + pub;
   else if (pe == null && pub != null) peTotal = pub;
@@ -2444,40 +2527,35 @@ export async function getStatsDashboardText() {
   let total = null;
   if (pe != null && ap != null && rj != null) {
     total = (pe || 0) + (ap || 0) + (rj || 0) + (pub || 0);
-  } else {
-    try {
-      const rows = (await db.select({ n: sql`count(*)` }).from(messages).all()) || [];
-      const n = Number(rows[0] && (rows[0].n ?? rows[0].count));
-      if (Number.isFinite(n)) total = n;
-    } catch (e) {
-      errors.push('count:all:' + String((e && e.message) || e).slice(0, 60));
-    }
   }
 
-  // ادمین‌های یکتا — شمارش محدود per-channel
-  let adminIds = {};
+  // قبل از نمایش، شلوغی خودکار را همگام کن
+  try {
+    await syncAutoQueueBusyAll();
+  } catch (_e) {}
+
   let admins = 0;
   try {
+    const seen = {};
     for (const c of channelList) {
       const rows =
         (await db
           .select({ userId: channelAdmins.userId })
           .from(channelAdmins)
           .where(eq(channelAdmins.channelKey, String(c.key)))
-          .limit(300)
+          .limit(200)
           .all()) || [];
       for (const r of rows) {
         const id = Number(r.userId ?? r.user_id);
-        if (id) adminIds[id] = 1;
+        if (id) seen[id] = 1;
       }
     }
-    admins = Object.keys(adminIds).length;
+    admins = Object.keys(seen).length;
   } catch (e) {
-    errors.push('admins:' + String((e && e.message) || e).slice(0, 60));
+    errors.push('admins');
     admins = null;
   }
 
-  // امروز از نمونه کوچک اخیر (نه full scan)
   let todayNew = 0, todayPe = 0, todayAp = 0, todayRj = 0, sampleLen = 0;
   try {
     const sample =
@@ -2507,10 +2585,9 @@ export async function getStatsDashboardText() {
       }
     }
   } catch (e) {
-    errors.push('today:' + String((e && e.message) || e).slice(0, 60));
+    errors.push('today');
   }
 
-  // شیفت فعال امروز
   let shiftsToday = null;
   try {
     const day = tehranDateOfTs(Date.now()) || '';
@@ -2523,36 +2600,33 @@ export async function getStatsDashboardText() {
         .all()) || [];
     shiftsToday = rows.length;
   } catch (e) {
-    errors.push('shifts:' + String((e && e.message) || e).slice(0, 60));
+    errors.push('shifts');
   }
 
-  // تفکیک کانال از نمونه + count pending per channel ساده
   let channelText = '';
+  let busyLines = '';
   try {
     for (const c of channelList) {
-      let cPe = null;
+      let cPe = await sampleChannelPendingCount(c.key, 301);
+      let busy = false;
       try {
-        const rows =
-          (await db
-            .select({ n: sql`count(*)` })
-            .from(messages)
-            .where(and(eq(messages.channelKey, String(c.key)), eq(messages.status, 'pending')))
-            .all()) || [];
-        cPe = Number(rows[0] && (rows[0].n ?? rows[0].count));
-        if (!Number.isFinite(cPe)) cPe = null;
-      } catch (_e) {
-        cPe = null;
-      }
+        busy = await isChannelQueueBusy(c.key);
+      } catch (_e) {}
+      const peLabel = cPe == null ? '؟' : cPe >= 301 ? '۳۰۰+' : String(cPe);
       channelText +=
         '• ' +
         (c.title || c.key) +
         ': صف ' +
-        (cPe == null ? '؟' : cPe) +
+        peLabel +
+        (busy ? ' ⏳شلوغ' : '') +
         nl;
+      if (busy) {
+        busyLines += '• ' + (c.title || c.key) + nl;
+      }
     }
   } catch (e) {
     channelText = '• نامشخص' + nl;
-    errors.push('byCh:' + String((e && e.message) || e).slice(0, 60));
+    errors.push('byCh');
   }
 
   const fmt = function (v) {
@@ -2563,7 +2637,7 @@ export async function getStatsDashboardText() {
     '📊 داشبورد آماری' +
     nl +
     nl +
-    '① شمارش مستقیم (SQL ساده)' +
+    '① شمارش مستقیم' +
     nl +
     '• کل پیام‌ها: ' +
     fmt(total) +
@@ -2601,10 +2675,13 @@ export async function getStatsDashboardText() {
     (shiftsToday == null ? 'نامشخص' : String(shiftsToday)) +
     nl +
     nl +
-    '📺 صف به تفکیک کانال:' +
+    '📺 صف کانال (آستانه شلوغ خودکار: بیش از ' +
+    QUEUE_BUSY_AUTO_THRESHOLD +
+    '):' +
     nl +
     channelText +
-    (errors.length ? nl + '⚠️ ' + errors.slice(0, 3).join(' | ') : '')
+    (busyLines ? nl + '⏳ کانال‌های شلوغ:' + nl + busyLines : nl + '⏳ کانال شلوغ فعال نیست.' + nl) +
+    (errors.length ? nl + '⚠️ ' + errors.slice(0, 4).join(' | ') : '')
   );
 }
 
@@ -5158,6 +5235,7 @@ export async function decideMessage(adminId, id, decision, reason) {
   id = Number(id);
   const row = await getMessageById(id);
   if (!row) return { ok: false, code: 'notfound', text: 'پیام پیدا نشد.' };
+  const decideCk = normalizeChannelKey(row.channelKey ?? row.channel_key) || String((row.channelKey ?? row.channel_key) || '');
   const st0 = String(row.status || '');
   if (st0 !== 'pending' && st0 !== 'publishing') {
     return { ok: false, code: 'done', text: 'قبلاً بررسی شده' };
@@ -5200,6 +5278,7 @@ export async function decideMessage(adminId, id, decision, reason) {
     try {
       dropMessageFromAllReviewBatches(id).catch(function () {});
     } catch (_e) {}
+    try { if (decideCk) await syncAutoQueueBusy(decideCk); } catch (_eQB) {}
     return { ok: true, row: row };
   }
 

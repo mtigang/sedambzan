@@ -139,6 +139,7 @@ import {
   isFridayMode,
   setFridayMode,
   isQueueBusyMode,
+  syncAutoQueueBusy,
   QUEUE_BUSY_TEXT,
   forceJoinNeedGate,
   getForceJoinCampaign,
@@ -1883,6 +1884,9 @@ if (text === '📝 ارسال پیام') {
               status: 'pending',
             })
             .run();
+          try {
+            await syncAutoQueueBusy(v.channelKey);
+          } catch (_eQB) {}
           // هرگز WHERE user_id روی جدول بزرگ نزن (rows_read limit → «خطا در ارسال»)
           try {
             const lastRows =

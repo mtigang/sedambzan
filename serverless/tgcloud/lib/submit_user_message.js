@@ -12,6 +12,7 @@ import {
   isBotOn,
   isFridayMode,
   isQueueBusyMode,
+  syncAutoQueueBusy,
   isChannelOpen,
   isChannelAdMode,
   activeShiftAdmins,
@@ -272,6 +273,8 @@ export async function submitUserMessage(userId, text) {
         status: 'pending',
       })
       .run();
+
+    try { await syncAutoQueueBusy(v.channelKey); } catch (_eQB) {}
 
     let msgId = null;
     const lastRows =
