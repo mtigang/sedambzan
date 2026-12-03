@@ -2517,144 +2517,123 @@ export async function buildAdminStatsPayload(day, channelScope) {
 export async function getStatsDashboardText() {
   const nl = String.fromCharCode(10);
   const channelList = Object.values(DEFAULT_CHANNELS || {});
+  const errors = [];
 
-  /** COUNT ساده با WHERE — اگر rows_read خورد null */
-  async function countStatus(channelKey, status) {
+  /**
+   * شمارش دقیق از messages با COUNT(*).
+   * status: null → همهٔ ردیف‌های کانال
+   * در خطا: null برمی‌گرداند و پیام خطا را ثبت می‌کند (هرگز صفر جعلی).
+   */
+  async function countMessages(channelKey, status) {
+    const ck = String(channelKey || '');
+    if (!ck) return null;
     try {
-      const rows =
-        (await db
-          .select({ n: sql`count(*)` })
-          .from(messages)
-          .where(and(eq(messages.channelKey, String(channelKey)), eq(messages.status, status)))
-          .all()) || [];
+      let q = db.select({ n: sql`count(*)` }).from(messages);
+      if (status == null || status === '') {
+        q = q.where(eq(messages.channelKey, ck));
+      } else {
+        q = q.where(and(eq(messages.channelKey, ck), eq(messages.status, String(status))));
+      }
+      const rows = (await q.all()) || [];
       const n = Number(rows[0] && (rows[0].n ?? rows[0].count));
-      return Number.isFinite(n) ? n : null;
-    } catch (_e) {
+      if (!Number.isFinite(n)) {
+        errors.push(ck + '/' + (status || 'all') + ':bad_count');
+        return null;
+      }
+      return n;
+    } catch (e) {
+      const msg = String((e && (e.message || e.description)) || e).slice(0, 100);
+      errors.push(ck + '/' + (status || 'all') + ':' + msg);
+      console.error('getStatsDashboardText count', ck, status, e);
       return null;
     }
   }
 
-  /** شمارش با خواندن فقط id (سریع‌تر از content) — سقف cap */
-  async function countByIds(channelKey, status, cap) {
-    const limit = Math.max(50, Math.min(Number(cap) || 2000, 5000));
-    try {
-      const rows =
-        (await db
-          .select({ id: messages.id })
-          .from(messages)
-          .where(and(eq(messages.channelKey, String(channelKey)), eq(messages.status, status)))
-          .limit(limit)
-          .all()) || [];
-      const n = rows.length;
-      if (n >= limit) return { n: n, capped: true };
-      return { n: n, capped: false };
-    } catch (_e) {
-      return { n: null, capped: false };
-    }
+  function fmt(n) {
+    return n == null ? 'خطا' : String(n);
   }
 
-  async function exactOrSample(channelKey, status) {
-    let n = await countStatus(channelKey, status);
-    if (n != null) return { n: n, capped: false, method: 'count' };
-    const sample = await countByIds(channelKey, status, status === 'pending' ? 2000 : 3000);
-    if (sample.n == null) return { n: null, capped: false, method: 'fail' };
-    return { n: sample.n, capped: sample.capped, method: 'ids' };
-  }
-
-  function fmt(stat) {
-    if (!stat || stat.n == null) return '؟';
-    if (stat.capped) return String(stat.n) + '+';
-    return String(stat.n);
-  }
-
-  let totalPe = 0;
-  let totalRj = 0;
-  let totalAp = 0;
-  let peKnown = true;
-  let rjKnown = true;
-  let lines = '';
-  const errors = [];
+  let sumTotal = 0;
+  let sumPe = 0;
+  let sumRj = 0;
+  let sumAp = 0;
+  let okTotal = true;
+  let okPe = true;
+  let okRj = true;
+  let okAp = true;
+  let body = '';
 
   for (let i = 0; i < channelList.length; i++) {
     const c = channelList[i];
     const key = String(c.key);
     const title = c.title || key;
 
-    // فقط کلید استاندارد کانال (سریع و یک‌دست)
-    let pe = await exactOrSample(key, 'pending');
-    let rj = await exactOrSample(key, 'rejected');
-    let ap = await exactOrSample(key, 'approved');
+    // وضعیت‌های واقعی در کد: pending | publishing | approved | rejected
+    const total = await countMessages(key, null);
+    const pending = await countMessages(key, 'pending');
+    const rejected = await countMessages(key, 'rejected');
+    const approved = await countMessages(key, 'approved');
+    // publishing جدا از pending است؛ برای شفافیت نشان بده
+    const publishing = await countMessages(key, 'publishing');
 
-    // publishing را به صف اضافه کن
-    let pub = await exactOrSample(key, 'publishing');
-    let peN = pe.n;
-    if (peN != null && pub.n != null) {
-      peN = peN + pub.n;
-      pe = { n: peN, capped: !!(pe.capped || pub.capped), method: pe.method };
-    } else if (peN == null && pub.n != null) {
-      pe = pub;
-      peN = pub.n;
-    }
+    if (total == null) okTotal = false;
+    else sumTotal += total;
+    if (pending == null) okPe = false;
+    else sumPe += pending;
+    if (rejected == null) okRj = false;
+    else sumRj += rejected;
+    if (approved == null) okAp = false;
+    else sumAp += approved;
 
-    if (pe.n == null) peKnown = false;
-    else totalPe += pe.n;
-    if (rj.n == null) rjKnown = false;
-    else totalRj += rj.n;
-    if (ap.n != null) totalAp += ap.n;
-
-    let busy = false;
-    try {
-      busy = await isChannelQueueBusy(key);
-    } catch (_e) {}
-
-    // همگام سبک شلوغ فقط با عدد همین کانال
-    try {
-      if (pe.n != null) {
-        const should = pe.n > QUEUE_BUSY_AUTO_THRESHOLD;
-        if (should !== busy) {
-          await setChannelQueueBusy(key, should);
-          busy = should;
-        }
-      }
-    } catch (_e) {}
-
-    lines +=
+    body +=
       '• «' +
       title +
-      '»' +
+      '» (' +
+      key +
+      ')' +
       nl +
-      '   🟡 در انتظار: ' +
-      fmt(pe) +
+      '   کل: ' +
+      fmt(total) +
       nl +
-      '   🔴 رد شده: ' +
-      fmt(rj) +
+      '   🟡 pending: ' +
+      fmt(pending) +
       nl +
-      '   🟢 تأیید: ' +
-      fmt(ap) +
-      (busy ? nl + '   ⏳ شلوغ: روشن' : '') +
+      '   🔴 rejected: ' +
+      fmt(rejected) +
+      nl +
+      '   🟢 approved: ' +
+      fmt(approved) +
+      nl +
+      '   📤 publishing: ' +
+      fmt(publishing) +
       nl;
   }
 
   return (
-    '📊 داشبورد آماری' +
+    '📊 آمار کل (COUNT مستقیم از messages)' +
     nl +
     nl +
-    '① جمع کل کانال‌ها' +
+    '① جمع همه کانال‌ها' +
     nl +
-    '• در انتظار: ' +
-    (peKnown ? String(totalPe) : String(totalPe) + '+؟') +
+    '• کل پیام‌ها: ' +
+    (okTotal ? String(sumTotal) : fmt(null) + ' (ناقص)') +
     nl +
-    '• رد شده: ' +
-    (rjKnown ? String(totalRj) : String(totalRj) + '+؟') +
+    '• pending: ' +
+    (okPe ? String(sumPe) : fmt(null) + ' (ناقص)') +
     nl +
-    '• تأیید شده: ' +
-    String(totalAp) +
+    '• rejected: ' +
+    (okRj ? String(sumRj) : fmt(null) + ' (ناقص)') +
+    nl +
+    '• approved: ' +
+    (okAp ? String(sumAp) : fmt(null) + ' (ناقص)') +
     nl +
     nl +
     '② به تفکیک کانال' +
     nl +
-    lines +
-    (errors.length ? nl + '⚠️ ' + errors.join(' | ') : '')
+    body +
+    (errors.length
+      ? nl + '⚠️ خطاهای دیتابیس:' + nl + errors.map(function (e) { return '• ' + e; }).join(nl)
+      : '')
   );
 }
 
