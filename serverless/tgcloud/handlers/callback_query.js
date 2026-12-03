@@ -45,6 +45,7 @@ import {
   recoverAdminsFromHistory,
   getRole,
   decideMessage,
+  syncAutoQueueBusy,
   loadUserMessages,
   sendPublishStickerToUser,
   setPublishStickerFileId,
@@ -1889,6 +1890,10 @@ if (data.startsWith('ban_user:')) {
         console.error('search_approve status', e);
       }
       try {
+        const ckBusy = normalizeChannelKey(row.channelKey || row.channel_key) || (row.channelKey || row.channel_key);
+        if (ckBusy) await syncAutoQueueBusy(ckBusy);
+      } catch (_eQB) {}
+      try {
         const bk = exactBodyKey(row.content);
         if (bk) {
           await settingSet(
@@ -2087,6 +2092,9 @@ if (data.startsWith('ban_user:')) {
             })
             .where(and(eq(messages.id, id), eq(messages.status, 'publishing')))
             .run();
+          try {
+            if (ckNorm) await syncAutoQueueBusy(ckNorm);
+          } catch (_eQB) {}
         } catch (e) {
           console.error('approve status', e);
           try {
@@ -2149,6 +2157,7 @@ if (data.startsWith('ban_user:')) {
         return;
       }
       const dec = await decideMessage(userId, id, 'reject', 'رد مالک');
+      // syncAutoQueueBusy داخل decideMessage
       if (!dec.ok) {
         await api.answerCallbackQuery({ callback_query_id: cq.id, text: dec.text, show_alert: true });
         return;
