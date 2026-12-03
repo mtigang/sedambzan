@@ -2517,189 +2517,144 @@ export async function buildAdminStatsPayload(day, channelScope) {
 export async function getStatsDashboardText() {
   const nl = String.fromCharCode(10);
   const channelList = Object.values(DEFAULT_CHANNELS || {});
-  const errors = [];
-  const threshold = QUEUE_BUSY_AUTO_THRESHOLD;
 
-  // همگام‌سازی شلوغی قبل از نمایش
-  try {
-    await syncAutoQueueBusyAll();
-  } catch (eSync) {
-    errors.push('syncBusy');
-  }
-
-  // صف هر کانال با نمونه سبک (حداکثر threshold+1)
-  const perCh = [];
-  let peApprox = 0;
-  let peExactish = true;
-  for (const c of channelList) {
-    let n = null;
-    let busy = false;
+  /** COUNT ساده با WHERE — اگر rows_read خورد null */
+  async function countStatus(channelKey, status) {
     try {
-      n = await sampleChannelPendingCount(c.key, threshold + 1);
-    } catch (_e) {
-      n = null;
-      errors.push('pe:' + c.key);
-    }
-    try {
-      busy = await isChannelQueueBusy(c.key);
-    } catch (_e) {}
-    // اگر هنوز شلوغ است ولی شمارش < threshold → یک‌بار دیگر sync اجباری
-    if (busy && n != null && n <= threshold) {
-      try {
-        await setChannelQueueBusy(c.key, false);
-        busy = false;
-      } catch (_e) {}
-    }
-    if (!busy && n != null && n > threshold) {
-      try {
-        await setChannelQueueBusy(c.key, true);
-        busy = true;
-      } catch (_e) {}
-    }
-    perCh.push({ key: c.key, title: c.title || c.key, n: n, busy: busy });
-    if (n == null) peExactish = false;
-    else {
-      peApprox += n;
-      if (n >= threshold + 1) peExactish = false;
-    }
-  }
-
-  // نمونه ۲۰۰تایی اخیر برای آمار امروز و نسبت وضعیت‌ها
-  let todayNew = 0, todayPe = 0, todayAp = 0, todayRj = 0, sampleLen = 0;
-  let sPe = 0, sAp = 0, sRj = 0, sPub = 0;
-  try {
-    const sample =
-      (await db
-        .select({
-          status: messages.status,
-          submittedAt: messages.submittedAt,
-          reviewedAt: messages.reviewedAt,
-        })
-        .from(messages)
-        .orderBy(desc(messages.id))
-        .limit(200)
-        .all()) || [];
-    sampleLen = sample.length;
-    const today = tehranDateOfTs(Date.now());
-    for (const r of sample) {
-      const st = String(r.status || '');
-      if (st === 'pending') sPe++;
-      else if (st === 'publishing') sPub++;
-      else if (st === 'approved') sAp++;
-      else if (st === 'rejected') sRj++;
-      const daySub = tehranDateOfTs(r.submittedAt ?? r.submitted_at);
-      const dayRev = tehranDateOfTs(r.reviewedAt ?? r.reviewed_at);
-      if (daySub === today) {
-        todayNew++;
-        if (st === 'pending' || st === 'publishing') todayPe++;
-      }
-      if (dayRev === today) {
-        if (st === 'approved') todayAp++;
-        else if (st === 'rejected') todayRj++;
-      }
-    }
-  } catch (e) {
-    errors.push('sample');
-  }
-
-  let shiftsToday = null;
-  try {
-    const day = tehranDateOfTs(Date.now()) || '';
-    const rows =
-      (await db
-        .select({ id: shifts.id })
-        .from(shifts)
-        .where(and(eq(shifts.shiftDate, day), eq(shifts.status, 'active')))
-        .limit(200)
-        .all()) || [];
-    shiftsToday = rows.length;
-  } catch (_e) {
-    errors.push('shifts');
-  }
-
-  let admins = 0;
-  try {
-    const seen = {};
-    for (const c of channelList) {
       const rows =
         (await db
-          .select({ userId: channelAdmins.userId })
-          .from(channelAdmins)
-          .where(eq(channelAdmins.channelKey, String(c.key)))
-          .limit(200)
+          .select({ n: sql`count(*)` })
+          .from(messages)
+          .where(and(eq(messages.channelKey, String(channelKey)), eq(messages.status, status)))
           .all()) || [];
-      for (const r of rows) {
-        const id = Number(r.userId ?? r.user_id);
-        if (id) seen[id] = 1;
-      }
+      const n = Number(rows[0] && (rows[0].n ?? rows[0].count));
+      return Number.isFinite(n) ? n : null;
+    } catch (_e) {
+      return null;
     }
-    admins = Object.keys(seen).length;
-  } catch (_e) {
-    admins = null;
-    errors.push('admins');
   }
 
-  let channelText = '';
-  let busyLines = '';
-  for (const row of perCh) {
-    const peLabel =
-      row.n == null ? '؟' : row.n >= threshold + 1 ? String(threshold) + '+' : String(row.n);
-    channelText +=
-      '• ' + row.title + ': صف ' + peLabel + (row.busy ? ' ⏳شلوغ' : '') + nl;
-    if (row.busy) busyLines += '• ' + row.title + nl;
+  /** شمارش با خواندن فقط id (سریع‌تر از content) — سقف cap */
+  async function countByIds(channelKey, status, cap) {
+    const limit = Math.max(50, Math.min(Number(cap) || 2000, 5000));
+    try {
+      const rows =
+        (await db
+          .select({ id: messages.id })
+          .from(messages)
+          .where(and(eq(messages.channelKey, String(channelKey)), eq(messages.status, status)))
+          .limit(limit)
+          .all()) || [];
+      const n = rows.length;
+      if (n >= limit) return { n: n, capped: true };
+      return { n: n, capped: false };
+    } catch (_e) {
+      return { n: null, capped: false };
+    }
   }
 
-  const peLabel =
-    peExactish ? String(peApprox) : String(peApprox) + (peApprox >= threshold ? '+' : '');
+  async function exactOrSample(channelKey, status) {
+    let n = await countStatus(channelKey, status);
+    if (n != null) return { n: n, capped: false, method: 'count' };
+    const sample = await countByIds(channelKey, status, status === 'pending' ? 2000 : 3000);
+    if (sample.n == null) return { n: null, capped: false, method: 'fail' };
+    return { n: sample.n, capped: sample.capped, method: 'ids' };
+  }
+
+  function fmt(stat) {
+    if (!stat || stat.n == null) return '؟';
+    if (stat.capped) return String(stat.n) + '+';
+    return String(stat.n);
+  }
+
+  let totalPe = 0;
+  let totalRj = 0;
+  let totalAp = 0;
+  let peKnown = true;
+  let rjKnown = true;
+  let lines = '';
+  const errors = [];
+
+  for (let i = 0; i < channelList.length; i++) {
+    const c = channelList[i];
+    const key = String(c.key);
+    const title = c.title || key;
+
+    // فقط کلید استاندارد کانال (سریع و یک‌دست)
+    let pe = await exactOrSample(key, 'pending');
+    let rj = await exactOrSample(key, 'rejected');
+    let ap = await exactOrSample(key, 'approved');
+
+    // publishing را به صف اضافه کن
+    let pub = await exactOrSample(key, 'publishing');
+    let peN = pe.n;
+    if (peN != null && pub.n != null) {
+      peN = peN + pub.n;
+      pe = { n: peN, capped: !!(pe.capped || pub.capped), method: pe.method };
+    } else if (peN == null && pub.n != null) {
+      pe = pub;
+      peN = pub.n;
+    }
+
+    if (pe.n == null) peKnown = false;
+    else totalPe += pe.n;
+    if (rj.n == null) rjKnown = false;
+    else totalRj += rj.n;
+    if (ap.n != null) totalAp += ap.n;
+
+    let busy = false;
+    try {
+      busy = await isChannelQueueBusy(key);
+    } catch (_e) {}
+
+    // همگام سبک شلوغ فقط با عدد همین کانال
+    try {
+      if (pe.n != null) {
+        const should = pe.n > QUEUE_BUSY_AUTO_THRESHOLD;
+        if (should !== busy) {
+          await setChannelQueueBusy(key, should);
+          busy = should;
+        }
+      }
+    } catch (_e) {}
+
+    lines +=
+      '• «' +
+      title +
+      '»' +
+      nl +
+      '   🟡 در انتظار: ' +
+      fmt(pe) +
+      nl +
+      '   🔴 رد شده: ' +
+      fmt(rj) +
+      nl +
+      '   🟢 تأیید: ' +
+      fmt(ap) +
+      (busy ? nl + '   ⏳ شلوغ: روشن' : '') +
+      nl;
+  }
 
   return (
     '📊 داشبورد آماری' +
     nl +
     nl +
-    '① صف و وضعیت' +
+    '① جمع کل کانال‌ها' +
     nl +
-    '• مجموع صف (تقریبی/سقف‌دار): ' +
-    peLabel +
+    '• در انتظار: ' +
+    (peKnown ? String(totalPe) : String(totalPe) + '+؟') +
     nl +
-    '• ادمین‌های یکتا: ' +
-    (admins == null ? 'نامشخص' : String(admins)) +
+    '• رد شده: ' +
+    (rjKnown ? String(totalRj) : String(totalRj) + '+؟') +
     nl +
-    '• نمونه ۲۰۰ اخیر → 🟡' +
-    sPe +
-    ' 🟢' +
-    sAp +
-    ' 🔴' +
-    sRj +
-    (sPub ? ' 📤' + sPub : '') +
+    '• تأیید شده: ' +
+    String(totalAp) +
     nl +
     nl +
-    '② امروز (تهران) از نمونه ' +
-    sampleLen +
-    ' اخیر:' +
+    '② به تفکیک کانال' +
     nl +
-    '• جدید امروز: ' +
-    todayNew +
-    nl +
-    '• صف امروز: ' +
-    todayPe +
-    nl +
-    '• تأیید امروز: ' +
-    todayAp +
-    nl +
-    '• رد امروز: ' +
-    todayRj +
-    nl +
-    '• شیفت فعال امروز: ' +
-    (shiftsToday == null ? 'نامشخص' : String(shiftsToday)) +
-    nl +
-    nl +
-    '📺 صف کانال (شلوغ خودکار > ' +
-    threshold +
-    '):' +
-    nl +
-    channelText +
-    (busyLines ? nl + '⏳ شلوغ:' + nl + busyLines : nl + '⏳ هیچ کانالی شلوغ نیست.' + nl) +
-    (errors.length ? nl + '⚠️ ' + errors.slice(0, 4).join(' | ') : '')
+    lines +
+    (errors.length ? nl + '⚠️ ' + errors.join(' | ') : '')
   );
 }
 
