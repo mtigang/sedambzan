@@ -941,17 +941,38 @@ export const FRIDAY_MODE_TEXT =
  * بدون آرگومان: آیا حداقل یک کانال (یا فلگ سراسری قدیمی) شلوغ است؟
  * با channelKey: فقط همان کانال
  */
+function channelQueueSettingKeys(channelKey) {
+  const out = [];
+  const seen = Object.create(null);
+  function add(v) {
+    const s = String(v || '').trim();
+    if (!s || seen[s]) return;
+    seen[s] = true;
+    out.push('ch_queue:' + s);
+  }
+  const raw = String(channelKey || '').trim();
+  const nk = normalizeChannelKey(raw) || raw;
+  add(raw);
+  add(nk);
+  try {
+    const conf = DEFAULT_CHANNELS && (DEFAULT_CHANNELS[nk] || DEFAULT_CHANNELS[raw]);
+    if (conf) {
+      add(conf.key);
+      add(conf.title);
+    }
+  } catch (_e) {}
+  return out;
+}
+
 export async function isQueueBusyMode(channelKey) {
   try {
     // با channelKey: فقط همان کانال — هرگز به فلگ سراسری سقوط نکن
-    // (باگ قبلی: کانال بدون ch_queue از queue_busy_mode سراسری ارث می‌برد)
     if (channelKey) {
-      const ck = String(channelKey);
-      return (await settingGet('ch_queue:' + ck, '0')) === '1';
+      return await isChannelQueueBusy(channelKey);
     }
     // بدون آرگومان: آیا حداقل یک کانال شلوغ است؟
     for (const ck of Object.keys(DEFAULT_CHANNELS || {})) {
-      if ((await settingGet('ch_queue:' + ck, '0')) === '1') return true;
+      if (await isChannelQueueBusy(ck)) return true;
     }
     return false;
   } catch (_e) {
@@ -960,19 +981,30 @@ export async function isQueueBusyMode(channelKey) {
 }
 
 export async function setQueueBusyMode(on) {
-  // سراسری (همه کانال‌ها)
+  // سراسری (همه کانال‌ها) — فقط از پنل دستی
   await settingSet('queue_busy_mode', on ? '1' : '0');
   for (const ck of Object.keys(DEFAULT_CHANNELS || {})) {
-    await settingSet('ch_queue:' + ck, on ? '1' : '0');
+    await setChannelQueueBusy(ck, on);
   }
 }
 
 export async function setChannelQueueBusy(channelKey, on) {
-  await settingSet('ch_queue:' + String(channelKey), on ? '1' : '0');
+  const keys = channelQueueSettingKeys(channelKey);
+  const val = on ? '1' : '0';
+  // روی همه aliasها یکسان بنویس تا چک/خاموش‌کن دستی گیر نکند
+  for (let i = 0; i < keys.length; i++) {
+    await settingSet(keys[i], val);
+  }
 }
 
 export async function isChannelQueueBusy(channelKey) {
-  return (await settingGet('ch_queue:' + String(channelKey), '0')) === '1';
+  const keys = channelQueueSettingKeys(channelKey);
+  for (let i = 0; i < keys.length; i++) {
+    try {
+      if ((await settingGet(keys[i], '0')) === '1') return true;
+    } catch (_e) {}
+  }
+  return false;
 }
 
 /** آستانه حالت شلوغ خودکار (بیشتر از این → شلوغ) */
@@ -1036,14 +1068,14 @@ export async function sampleChannelPendingCount(channelKey, limit) {
 
 /**
  * فقط روشن‌کردن خودکار: اگر pending کانال > 300 → شلوغ روشن.
- * خاموش‌کردن فقط دستی است (پنل مالک) — هرگز خودکار خاموش نمی‌شود.
+ * خاموش‌کردن فقط دستی از پنل مالک است — این تابع هرگز false نمی‌نویسد.
  */
 export async function syncAutoQueueBusy(channelKey) {
   const ck = normalizeChannelKey(channelKey) || String(channelKey || '');
   if (!ck || !DEFAULT_CHANNELS[ck]) return { ok: false, reason: 'bad_channel' };
   const threshold = QUEUE_BUSY_AUTO_THRESHOLD;
   const cur = await isChannelQueueBusy(ck);
-  // اگر از قبل شلوغ است، دست نزن (حتی اگر صف کم شده باشد)
+  // sticky: اگر روشن است، حتی با صف زیر آستانه خاموش نکن
   if (cur) {
     return { ok: true, channelKey: ck, count: null, busy: true, changed: false, sticky: true };
   }
