@@ -1067,38 +1067,19 @@ export async function sampleChannelPendingCount(channelKey, limit) {
 }
 
 /**
- * فقط روشن‌کردن خودکار: اگر pending کانال > 300 → شلوغ روشن.
- * خاموش‌کردن فقط دستی از پنل مالک است — این تابع هرگز false نمی‌نویسد.
+ * حالت شلوغ فقط دستی است (پنل مالک).
+ * این تابع عمداً no-op است تا هیچ مسیر خودکاری روشن/خاموش نکند.
  */
 export async function syncAutoQueueBusy(channelKey) {
   const ck = normalizeChannelKey(channelKey) || String(channelKey || '');
-  if (!ck || !DEFAULT_CHANNELS[ck]) return { ok: false, reason: 'bad_channel' };
-  const threshold = QUEUE_BUSY_AUTO_THRESHOLD;
-  const cur = await isChannelQueueBusy(ck);
-  // sticky: اگر روشن است، حتی با صف زیر آستانه خاموش نکن
-  if (cur) {
-    return { ok: true, channelKey: ck, count: null, busy: true, changed: false, sticky: true };
-  }
-  const n = await sampleChannelPendingCount(ck, threshold + 1);
-  if (n == null) return { ok: false, reason: 'count_fail', channelKey: ck, busy: false };
-  if (!(n > threshold)) {
-    return { ok: true, channelKey: ck, count: n, busy: false, changed: false };
-  }
+  let busy = false;
   try {
-    await setChannelQueueBusy(ck, true);
-    return { ok: true, channelKey: ck, count: n, busy: true, changed: true };
-  } catch (e) {
-    return {
-      ok: false,
-      reason: 'set_fail',
-      channelKey: ck,
-      count: n,
-      error: String((e && e.message) || e).slice(0, 80),
-    };
-  }
+    if (ck) busy = await isChannelQueueBusy(ck);
+  } catch (_e) {}
+  return { ok: true, channelKey: ck || null, busy: busy, changed: false, manualOnly: true };
 }
 
-/** همگام‌سازی شلوغی همه کانال‌ها (سبک) */
+/** no-op — شلوغی فقط دستی */
 export async function syncAutoQueueBusyAll() {
   const out = [];
   for (const ck of Object.keys(DEFAULT_CHANNELS || {})) {
@@ -1110,7 +1091,6 @@ export async function syncAutoQueueBusyAll() {
   }
   return out;
 }
-
 
 export const QUEUE_BUSY_TEXT =
   'پیامت ثبت نشد😭❌\n\n' +
