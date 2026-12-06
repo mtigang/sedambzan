@@ -1080,10 +1080,25 @@ export async function syncAutoQueueBusyAll() {
 
 
 export const QUEUE_BUSY_TEXT =
-  '⏳ صف پیام این کانال شلوغ است.\n\n' +
-  'مدیریت موقتاً دریافت پیام جدید را برای این کانال بسته تا ادمین‌ها به صف برسند.\n' +
-  'پیام شما ثبت نشد — ربات سالم است.\n' +
-  'لطفاً کمی بعد دوباره تلاش کنید.';
+  'پیامت ثبت نشد😭❌\n\n' +
+  'الان تعداد پیام‌های در انتظار این کانال بیش از حد مجاز است؛ نمی‌تونیم پیام جدید ثبت کنیم.\n\n' +
+  'توجه: ربات خراب نیست';
+
+/** متن صف شلوغ با نام کانال */
+export function queueBusyUserText(channelTitle) {
+  const name = String(channelTitle || 'این کانال').trim() || 'این کانال';
+  return (
+    'پیامت ثبت نشد😭❌' +
+    String.fromCharCode(10) +
+    String.fromCharCode(10) +
+    'الان تعداد پیام‌های در انتظار چنل ' +
+    name +
+    ' بیش از حد مجازه؛ نمی‌تونیم پیام جدید ثبت کنیم' +
+    String.fromCharCode(10) +
+    String.fromCharCode(10) +
+    'توجه: ربات خراب نیست'
+  );
+}
 
 // ——— عضویت اجباری ———
 const FJ_ACTIVE_KEY = 'force_join_active';

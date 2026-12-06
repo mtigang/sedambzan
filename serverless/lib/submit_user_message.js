@@ -26,6 +26,7 @@ import {
   pruneOldestMessageIfOverBudget,
   FRIDAY_MODE_TEXT,
   QUEUE_BUSY_TEXT,
+  queueBusyUserText,
   getUser, findBodyDuplicate,
   rememberUserMessageId,
 } from 'lib/dbutil';
@@ -112,12 +113,7 @@ export async function submitUserMessage(userId, text) {
   if (!owner && (await isQueueBusyMode(v.channelKey))) {
     return {
       ok: false,
-      error:
-        '⏳ صف «' +
-        chTitle +
-        '» شلوغ است.\n\n' +
-        'پیام شما ثبت نشد — ربات سالم است و فقط ورودی این کانال موقتاً بسته شده.\n' +
-        'کمی بعد دوباره بفرستید.',
+      error: queueBusyUserText(chTitle),
     };
   }
 

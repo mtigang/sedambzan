@@ -141,6 +141,7 @@ import {
   isQueueBusyMode,
   syncAutoQueueBusy,
   QUEUE_BUSY_TEXT,
+  queueBusyUserText,
   forceJoinNeedGate,
   getForceJoinCampaign,
   getForceJoinHistory,
@@ -1648,13 +1649,7 @@ if (text === '📝 ارسال پیام') {
         if (!owner && (await isQueueBusyMode(v.channelKey))) {
           await api.sendMessage({
             chat_id: chatId,
-            text:
-              '⏳ صف «' +
-              chTitle +
-              '» شلوغ است.\n\n' +
-              'مدیریت موقتاً دریافت پیام جدید این کانال را بسته.\n' +
-              'پیام شما ثبت نشد — ربات سالم است.\n' +
-              'کمی بعد دوباره تلاش کنید.',
+            text: queueBusyUserText(chTitle),
             reply_markup: sanitizeMarkup(backKeyboard()),
           });
           return;
