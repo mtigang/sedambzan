@@ -1035,25 +1035,26 @@ export async function sampleChannelPendingCount(channelKey, limit) {
 }
 
 /**
- * اگر pending کانال > 300 → شلوغ روشن؛ اگر < 300 → خاموش.
- * در صورت خطای DB تغییری نمی‌دهد.
+ * فقط روشن‌کردن خودکار: اگر pending کانال > 300 → شلوغ روشن.
+ * خاموش‌کردن فقط دستی است (پنل مالک) — هرگز خودکار خاموش نمی‌شود.
  */
 export async function syncAutoQueueBusy(channelKey) {
   const ck = normalizeChannelKey(channelKey) || String(channelKey || '');
   if (!ck || !DEFAULT_CHANNELS[ck]) return { ok: false, reason: 'bad_channel' };
   const threshold = QUEUE_BUSY_AUTO_THRESHOLD;
-  // limit = threshold+1 تا «بیشتر از ۳۰۰» مشخص شود
-  const n = await sampleChannelPendingCount(ck, threshold + 1);
-  if (n == null) return { ok: false, reason: 'count_fail', channelKey: ck };
-  let shouldBusy = n > threshold;
-  // اگر دقیقاً threshold+1 برگشت یعنی حداقل threshold+1 تا هست
   const cur = await isChannelQueueBusy(ck);
-  if (shouldBusy === cur) {
-    return { ok: true, channelKey: ck, count: n, busy: cur, changed: false };
+  // اگر از قبل شلوغ است، دست نزن (حتی اگر صف کم شده باشد)
+  if (cur) {
+    return { ok: true, channelKey: ck, count: null, busy: true, changed: false, sticky: true };
+  }
+  const n = await sampleChannelPendingCount(ck, threshold + 1);
+  if (n == null) return { ok: false, reason: 'count_fail', channelKey: ck, busy: false };
+  if (!(n > threshold)) {
+    return { ok: true, channelKey: ck, count: n, busy: false, changed: false };
   }
   try {
-    await setChannelQueueBusy(ck, shouldBusy);
-    return { ok: true, channelKey: ck, count: n, busy: shouldBusy, changed: true };
+    await setChannelQueueBusy(ck, true);
+    return { ok: true, channelKey: ck, count: n, busy: true, changed: true };
   } catch (e) {
     return {
       ok: false,
