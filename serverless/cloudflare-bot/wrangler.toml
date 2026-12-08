@@ -1,0 +1,20 @@
+name = "aral-cloudflare-bot"
+main = "src/index.js"
+compatibility_date = "2026-12-09"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = true
+
+[observability]
+enabled = true
+
+[alias]
+sdk = "./src/runtime/sdk.js"
+"sdk/db" = "drizzle-orm"
+schema = "./src/schema.js"
+lib = "../tgcloud/lib"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "aral-prod"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+migrations_dir = "migrations"
