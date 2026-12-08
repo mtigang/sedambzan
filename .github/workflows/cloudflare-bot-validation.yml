@@ -17,19 +17,17 @@ on:
 jobs:
   validate:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: serverless/cloudflare-bot
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
-          cache-dependency-path: serverless/cloudflare-bot/package-lock.json
       - run: npm install
+        working-directory: serverless/cloudflare-bot
       - run: npm run sync-source
-      - run: git diff --exit-code -- src/handlers src/lib
-        working-directory: .
+        working-directory: serverless/cloudflare-bot
+      - run: git diff --exit-code -- serverless/cloudflare-bot/src/handlers serverless/cloudflare-bot/src/lib
       - run: npm test
+        working-directory: serverless/cloudflare-bot
       - run: npm run check
+        working-directory: serverless/cloudflare-bot
