@@ -1,5 +1,5 @@
 import { api, db } from 'sdk';
-import {  channels, channelAdmins, shifts, settings, users, messages, subLeaders } from 'schema';
+import {  channels, channelAdmins, shifts, settings, users, messages, subLeaders, feedback } from 'schema';
 // subLeaders used for role
 import { eq, and, sql, desc, asc, gt } from 'sdk/db';
 import {
@@ -1219,7 +1219,30 @@ export async function completeFbGateFeedback(userId, content) {
     await db.insert(feedback).values({ userId: uid, content: text, status: 'open' }).run();
   } catch (e) {
     console.error('completeFbGateFeedback insert', e);
-    return { ok: false, error: 'ثبت نظر ناموفق بود. دوباره تلاش کنید.' };
+    // اگر insert شکست خورد، باز هم تلاش برای اعلان مستقیم — ولی به کاربر خطا نده مگر هر دو fail
+    try {
+      await api.sendMessage({
+        chat_id: FB_GATE_NOTIFY_ID,
+        text:
+          '📝 نظر کمپین (بدون ذخیره DB)
+' +
+          '👤 ' +
+          uid +
+          '
+
+' +
+          text.slice(0, 3500),
+      });
+      await markFbGateDone(uid);
+      return { ok: true, filled: null, finished: false, notified: true, dbSaved: false };
+    } catch (e2) {
+      console.error('completeFbGateFeedback fallback notify', e2);
+      return {
+        ok: false,
+        error: 'ثبت نظر ناموفق بود. دوباره تلاش کنید.',
+        detail: String((e && (e.message || e.description)) || e).slice(0, 120),
+      };
+    }
   }
 
   await markFbGateDone(uid);
