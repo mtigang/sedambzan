@@ -663,53 +663,89 @@ export default async function (cq) {
     }
 
 
-if (data.startsWith('ban_user:')) {
-      if (!isOwner(userId)) {
-        await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'فقط مالک', show_alert: true });
-        return;
-      }
-      const tid = Number(data.split(':')[1]);
+if (data.startsWith('ban_uid:') || data.startsWith('ban_uid_yes:') || data.startsWith('ban_uid_no:')) {
+      const parts = data.split(':');
+      const action = parts[0];
+      const tid = Number(parts[1]);
       if (!tid) {
         await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'نامعتبر', show_alert: true });
         return;
       }
-      if (isOwner(tid)) {
-        await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'نمی‌توان مالک را بن کرد', show_alert: true });
-        return;
+      if (!isOwner(userId) && action !== 'ban_uid') {
+        // allow non-owner only through ban_msg path
       }
-      try {
-        const existing = await db.select().from(users).where(eq(users.userId, tid)).all();
-        if (existing && existing.length) {
-          await db.update(users).set({ blocked: 1 }).where(eq(users.userId, tid)).run();
-        } else {
-          await db
-            .insert(users)
-            .values({
-              userId: tid,
-              role: 'user',
-              started: 0,
-              blocked: 1,
-            })
-            .run();
+      if (action === 'ban_uid') {
+        if (!isOwner(userId)) {
+          await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'فقط مالک', show_alert: true });
+          return;
         }
-        await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'مسدود شد' });
+        if (isOwner(tid)) {
+          await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'نمی‌توان مالک را بن کرد', show_alert: true });
+          return;
+        }
+        await api.answerCallbackQuery({ callback_query_id: cq.id });
         await api.sendMessage({
           chat_id: cq.message.chat.id,
-          text:
-            '🚫 کاربر ' +
-            tid +
-            ' از ربات مسدود شد.\nدیگر نمی‌تواند پیام بفرستد یا از منوها استفاده کند.',
+          text: '⚠️ تأیید بن کاربر `' + tid + '`؟\nبعد از بن دیگر نمی‌تواند از ربات استفاده کند.',
+          parse_mode: 'Markdown',
+          reply_markup: sanitizeMarkup({
+            inline_keyboard: [
+              [
+                { text: '✅ تأیید بن', callback_data: 'ban_uid_yes:' + tid, style: 'danger' },
+                { text: '❌ انصراف', callback_data: 'ban_uid_no:' + tid, style: 'primary' },
+              ],
+            ],
+          }),
         });
-      } catch (e) {
-        console.error('ban_user', e);
-        await api.answerCallbackQuery({
-          callback_query_id: cq.id,
-          text: 'خطا: ' + String((e && e.message) || e).slice(0, 100),
-          show_alert: true,
-        });
+        return;
       }
-      return;
+      if (action === 'ban_uid_no') {
+        await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'لغو شد' });
+        try {
+          await api.editMessageText({
+            chat_id: cq.message.chat.id,
+            message_id: cq.message.message_id,
+            text: 'بن لغو شد.',
+          });
+        } catch (_e) {}
+        return;
+      }
+      if (action === 'ban_uid_yes') {
+        if (!isOwner(userId)) {
+          await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'فقط مالک', show_alert: true });
+          return;
+        }
+        if (isOwner(tid)) {
+          await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'نمی‌توان مالک را بن کرد', show_alert: true });
+          return;
+        }
+        try {
+          await setBlocked(tid, true);
+          await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'مسدود شد' });
+          try {
+            await api.editMessageText({
+              chat_id: cq.message.chat.id,
+              message_id: cq.message.message_id,
+              text: '🚫 کاربر ' + tid + ' از ربات مسدود شد.',
+            });
+          } catch (_e) {
+            await api.sendMessage({
+              chat_id: cq.message.chat.id,
+              text: '🚫 کاربر ' + tid + ' از ربات مسدود شد.',
+            });
+          }
+        } catch (e) {
+          console.error('ban_uid_yes', e);
+          await api.answerCallbackQuery({
+            callback_query_id: cq.id,
+            text: 'خطا: ' + String((e && e.message) || e).slice(0, 80),
+            show_alert: true,
+          });
+        }
+        return;
+      }
     }
+
 
     // —— لغو پیام pending توسط خود کاربر ——
     if (data.startsWith('ucancel:')) {
@@ -2208,8 +2244,11 @@ if (data === 'user_goto:send') {
     }
 
 
-    if (data.startsWith('ban_user:')) {
-      const id = Number(data.split(':')[1]);
+    // بن از روی پیام در حال بررسی — با تأیید
+    if (data.startsWith('ban_msg:') || data.startsWith('ban_msg_yes:') || data.startsWith('ban_msg_no:')) {
+      const parts = data.split(':');
+      const action = parts[0];
+      const id = Number(parts[1]);
       if (!id) {
         await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'شناسه نامعتبر', show_alert: true });
         return;
@@ -2226,7 +2265,6 @@ if (data === 'user_goto:send') {
         await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'پیام پیدا نشد', show_alert: true });
         return;
       }
-      // دسترسی بررسی مثل رد/تأیید
       try {
         const acc = await checkReviewAccess(userId, row);
         if (!acc.ok) {
@@ -2248,72 +2286,111 @@ if (data === 'user_goto:send') {
         await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'نمی‌توان مالک را بن کرد', show_alert: true });
         return;
       }
-      try {
-        await setBlocked(targetUid, true);
-      } catch (e) {
-        await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'بن ناموفق', show_alert: true });
-        return;
-      }
-      // پیام را رد کن تا از صف خارج شود (اگر هنوز pending)
-      try {
-        if (String(row.status) === 'pending') {
-          await decideMessage(userId, id, 'reject', 'بن کاربر توسط بررسی‌کننده');
-        }
-      } catch (_e) {}
-      try {
-        await api.editMessageReplyMarkup({
-          chat_id: cq.message.chat.id,
-          message_id: cq.message.message_id,
-          reply_markup: { inline_keyboard: [] },
-        });
-      } catch (_e) {}
-      await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'کاربر بن شد' });
 
-      let adminName = String(userId);
-      try {
-        const au = await getUser(userId);
-        if (au) {
-          adminName =
-            [au.firstName || au.first_name, au.lastName || au.last_name].filter(Boolean).join(' ') ||
-            adminName;
-          if (au.username) adminName += ' @' + String(au.username).replace(/^@/, '');
-        }
-      } catch (_e) {}
-      const ck = String(row.channelKey || row.channel_key || '');
-      const chTitle =
-        (DEFAULT_CHANNELS[ck] && DEFAULT_CHANNELS[ck].title) || ck || '—';
-      const notifyText =
-        'ادمین (' +
-        userId +
-        ' و ' +
-        adminName +
-        ') در حال بررسی پیام #' +
-        id +
-        ' از چنل (' +
-        chTitle +
-        ') کاربر فرستنده را از ربات بن کرد';
-      const banKb = sanitizeMarkup({
-        inline_keyboard: [
-          [{ text: 'مشاهده پیام', callback_data: 'view_ban_msg:' + id, style: 'success' }],
-        ],
-      });
-      for (const oid of OWNER_IDS || []) {
-        try {
-          await api.sendMessage({
-            chat_id: Number(oid),
-            text: notifyText,
-            reply_markup: banKb,
-          });
-        } catch (_e) {}
-      }
-      try {
+      if (action === 'ban_msg') {
+        await api.answerCallbackQuery({ callback_query_id: cq.id });
         await api.sendMessage({
           chat_id: cq.message.chat.id,
-          text: '🚫 کاربر ' + targetUid + ' بن شد. مالک‌ها مطلع شدند.',
+          text:
+            '⚠️ تأیید بن کاربر `' +
+            targetUid +
+            '`؟\n' +
+            'پیام #' +
+            id +
+            ' هم رد می‌شود.\n' +
+            'اگر مطمئن نیستید انصراف بزنید.',
+          parse_mode: 'Markdown',
+          reply_markup: sanitizeMarkup({
+            inline_keyboard: [
+              [
+                { text: '✅ تأیید بن', callback_data: 'ban_msg_yes:' + id, style: 'danger' },
+                { text: '❌ انصراف', callback_data: 'ban_msg_no:' + id, style: 'primary' },
+              ],
+            ],
+          }),
         });
-      } catch (_e) {}
-      return;
+        return;
+      }
+      if (action === 'ban_msg_no') {
+        await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'لغو شد' });
+        try {
+          await api.editMessageText({
+            chat_id: cq.message.chat.id,
+            message_id: cq.message.message_id,
+            text: 'بن لغو شد.',
+          });
+        } catch (_e) {}
+        return;
+      }
+      if (action === 'ban_msg_yes') {
+        try {
+          await setBlocked(targetUid, true);
+        } catch (e) {
+          await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'بن ناموفق', show_alert: true });
+          return;
+        }
+        try {
+          if (String(row.status) === 'pending') {
+            await decideMessage(userId, id, 'reject', 'بن کاربر توسط بررسی‌کننده');
+          }
+        } catch (_e) {}
+        try {
+          await api.editMessageReplyMarkup({
+            chat_id: cq.message.chat.id,
+            message_id: cq.message.message_id,
+            reply_markup: { inline_keyboard: [] },
+          });
+        } catch (_e) {}
+        try {
+          await api.editMessageText({
+            chat_id: cq.message.chat.id,
+            message_id: cq.message.message_id,
+            text: '🚫 کاربر ' + targetUid + ' بن شد (پیام #' + id + ').',
+          });
+        } catch (_e) {}
+        await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'کاربر بن شد' });
+
+        let adminName = String(userId);
+        try {
+          const au = await getUser(userId);
+          if (au) {
+            adminName =
+              [au.firstName || au.first_name, au.lastName || au.last_name].filter(Boolean).join(' ') ||
+              adminName;
+            if (au.username) adminName += ' @' + String(au.username).replace(/^@/, '');
+          }
+        } catch (_e) {}
+        const ck = String(row.channelKey || row.channel_key || '');
+        const chTitle =
+          (DEFAULT_CHANNELS[ck] && DEFAULT_CHANNELS[ck].title) || ck || '—';
+        const notifyText =
+          'ادمین (' +
+          userId +
+          ' و ' +
+          adminName +
+          ') در حال بررسی پیام #' +
+          id +
+          ' از چنل (' +
+          chTitle +
+          ') کاربر فرستنده را از ربات بن کرد';
+        const banKb = sanitizeMarkup({
+          inline_keyboard: [
+            [{ text: 'مشاهده پیام', callback_data: 'view_ban_msg:' + id, style: 'success' }],
+          ],
+        });
+        for (const oid of OWNER_IDS || []) {
+          try {
+            await api.sendMessage({
+              chat_id: Number(oid),
+              text: notifyText,
+              reply_markup: banKb,
+            });
+          } catch (_e) {}
+        }
+        return;
+      }
     }
+
 
     if (data.startsWith('view_ban_msg:')) {
       const id = Number(data.split(':')[1]);

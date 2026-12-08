@@ -512,7 +512,7 @@ export function ownerReviewInline(id) {
       ],
       [
         { text: 'ویرایش پیام', callback_data: 'edit_msg:' + id, style: 'primary' },
-        { text: 'بن کاربر', callback_data: 'ban_user:' + id, style: 'danger' },
+        { text: 'بن کاربر', callback_data: 'ban_msg:' + id, style: 'danger' },
       ],
     ],
   });
@@ -560,7 +560,7 @@ export function reviewInline(id, showNext, batchNumber) {
     ],
     [
       { text: 'ویرایش پیام', callback_data: 'edit_msg:' + id, style: 'primary' },
-      { text: 'بن کاربر', callback_data: 'ban_user:' + id, style: 'danger' },
+      { text: 'بن کاربر', callback_data: 'ban_msg:' + id, style: 'danger' },
     ],
   ];
   return sanitizeMarkup({ inline_keyboard: rows });
@@ -1142,7 +1142,7 @@ export function activeShiftChannelsInline(channels) {
 export function userSearchActionsInline(targetId) {
   return sanitizeMarkup({
     inline_keyboard: [
-      [{ text: '🚫 بن کاربر', callback_data: 'ban_user:' + String(targetId), style: 'danger' }],
+      [{ text: '🚫 بن کاربر', callback_data: 'ban_uid:' + String(targetId), style: 'danger' }],
       [{ text: '◀️ بازگشت', callback_data: 'nav:search', style: 'primary' }],
     ],
   });

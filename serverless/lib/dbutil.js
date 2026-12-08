@@ -1138,12 +1138,11 @@ export async function getFbGateCampaign() {
   try {
     const raw = await settingGet(FB_GATE_KEY, '');
     if (!raw) {
-      // پیش‌فرض: کمپین یک‌بارمصرف فعال تا پر شدن ۲۰۰ نفر
-      return { active: true, target: FB_GATE_TARGET_DEFAULT, filled: 0, oneShot: true };
+      return { active: false, target: FB_GATE_TARGET_DEFAULT, filled: 0, oneShot: true };
     }
     const o = JSON.parse(String(raw));
     if (!o || typeof o !== 'object') {
-      return { active: true, target: FB_GATE_TARGET_DEFAULT, filled: 0, oneShot: true };
+      return { active: false, target: FB_GATE_TARGET_DEFAULT, filled: 0, oneShot: true };
     }
     return {
       active: !!o.active,
@@ -1152,7 +1151,7 @@ export async function getFbGateCampaign() {
       oneShot: o.oneShot !== false,
     };
   } catch (_e) {
-    return { active: true, target: FB_GATE_TARGET_DEFAULT, filled: 0, oneShot: true };
+    return { active: false, target: FB_GATE_TARGET_DEFAULT, filled: 0, oneShot: true };
   }
 }
 

@@ -1,6 +1,6 @@
 import { db } from 'sdk';
 import { users } from 'schema';
-import { eq } from 'sdk/db';
+import { eq, desc } from 'sdk/db';
 import { OWNER_IDS } from 'lib/config';
 
 export function isOwner(userId) {
@@ -114,11 +114,39 @@ export async function getUser(userId) {
 export async function listBlockedUsers(limit) {
   const lim = Math.max(1, Math.min(Number(limit) || 80, 150));
   try {
-    const rows =
-      (await db.select().from(users).where(eq(users.blocked, 1)).limit(lim).all()) || [];
+    let rows =
+      (await db
+        .select()
+        .from(users)
+        .where(eq(users.blocked, 1))
+        .orderBy(desc(users.userId))
+        .limit(lim)
+        .all()) || [];
+    if (!rows.length) {
+      // fallback: بعضی دیتابیس‌ها blocked را به شکل غیر ۱ ذخیره کرده‌اند
+      try {
+        const sample =
+          (await db.select().from(users).orderBy(desc(users.userId)).limit(800).all()) || [];
+        rows = sample.filter(function (u) {
+          const b = u.blocked;
+          return b === 1 || b === true || b === '1' || Number(b) === 1;
+        }).slice(0, lim);
+      } catch (_e2) {}
+    }
     return rows;
   } catch (e) {
     console.error('listBlockedUsers', e);
-    return [];
+    try {
+      const sample =
+        (await db.select().from(users).orderBy(desc(users.userId)).limit(800).all()) || [];
+      return sample
+        .filter(function (u) {
+          const b = u.blocked;
+          return b === 1 || b === true || b === '1' || Number(b) === 1;
+        })
+        .slice(0, lim);
+    } catch (_e3) {
+      return [];
+    }
   }
 }
