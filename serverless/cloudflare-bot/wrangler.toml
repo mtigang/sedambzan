@@ -1,7 +1,8 @@
-name = "aral-cloudflare-bot"
+name = "aral-cloudflare-bot-staging"
 main = "src/index.js"
 compatibility_date = "2026-12-09"
 workers_dev = true
+upload_source_maps = true
 
 [observability]
 enabled = true
@@ -14,6 +15,6 @@ lib = "./src/lib"
 
 [[d1_databases]]
 binding = "DB"
-database_name = "aral-prod"
-database_id = "00000000-0000-0000-0000-000000000000"
+database_name = "aral-staging"
+database_id = "9f785d7e-1257-4e2e-8fb9-ab6b6e782ac3"
 migrations_dir = "migrations"
