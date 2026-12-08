@@ -43,8 +43,8 @@ function appendFormValue(form, key, value) {
 
 async function telegramCall(method, args) {
   const { env } = context();
-  const token = String(env.BOT_TOKEN || "");
-  if (!token) throw new Error("BOT_TOKEN Worker secret is not configured");
+  const token = String(env.TELEGRAM_BOT_TOKEN || env.BOT_TOKEN || "");
+  if (!token) throw new Error("TELEGRAM_BOT_TOKEN Worker secret is not configured");
 
   let response;
   if (hasInputFile(args)) {
