@@ -1124,13 +1124,25 @@ if (data.startsWith('ban_user:')) {
       return;
     }
 
-        if (data === 'fb_gate:start') {
-      try { await api.answerCallbackQuery({ callback_query_id: cq.id }); } catch (_e) {}
-      await setState(userId, 'fb_gate', {});
-      await api.sendMessage({
-        chat_id: chatId,
-        text: 'نظر خود را بنویسید',
-      });
+    if (data === 'fb_gate:start') {
+      const chatIdFb = (cq.message && cq.message.chat && cq.message.chat.id) || userId;
+      try {
+        await api.answerCallbackQuery({ callback_query_id: cq.id });
+      } catch (_e) {}
+      try {
+        await setState(userId, 'fb_gate', {});
+      } catch (_e) {}
+      try {
+        await api.sendMessage({
+          chat_id: chatIdFb,
+          text: 'نظر خود را بنویسید',
+        });
+      } catch (eSend) {
+        console.error('fb_gate:start send', eSend);
+        try {
+          await api.sendMessage({ chat_id: userId, text: 'نظر خود را بنویسید' });
+        } catch (_e2) {}
+      }
       return;
     }
 

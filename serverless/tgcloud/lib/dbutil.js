@@ -1246,35 +1246,56 @@ export async function completeFbGateFeedback(userId, content) {
     console.error('completeFbGateFeedback counter', e);
   }
 
-  // اطلاع مستقیم به مالک
+  // اطلاع مستقیم به مالک مشخص + بقیه OWNER در صورت خطا
+  let notified = false;
+  let notifyErr = null;
+  let uname = String(uid);
   try {
-    let uname = String(uid);
+    const u = await getUser(uid);
+    if (u) {
+      uname =
+        (u.firstName || u.first_name || '') +
+        (u.username ? ' @' + String(u.username).replace(/^@/, '') : '') +
+        ' | ' +
+        uid;
+    }
+  } catch (_e) {}
+  const nl = String.fromCharCode(10);
+  const notifyText =
+    '📝 نظر کمپین (دروازه بازخورد)' +
+    nl +
+    '━━━━━━━━━━━━' +
+    nl +
+    '👤 ' +
+    uname +
+    nl +
+    nl +
+    text.slice(0, 3500);
+  const targets = [FB_GATE_NOTIFY_ID];
+  try {
+    for (let i = 0; i < (OWNER_IDS || []).length; i++) {
+      const oid = Number(OWNER_IDS[i]);
+      if (oid && targets.indexOf(oid) < 0) targets.push(oid);
+    }
+  } catch (_e) {}
+  for (let ti = 0; ti < targets.length; ti++) {
+    const tid = targets[ti];
+    if (ti > 0 && notified) break;
     try {
-      const u = await getUser(uid);
-      if (u) {
-        uname =
-          (u.firstName || u.first_name || '') +
-          (u.username ? ' @' + String(u.username).replace(/^@/, '') : '') +
-          ' | ' +
-          uid;
-      }
-    } catch (_e) {}
-    await api.sendMessage({
-      chat_id: FB_GATE_NOTIFY_ID,
-      text:
-        '📝 نظر کمپین (دروازه بازخورد)\n' +
-        '━━━━━━━━━━━━\n' +
-        '👤 ' +
-        uname +
-        '\n\n' +
-        text.slice(0, 3500),
-      disable_web_page_preview: true,
-    });
-  } catch (e) {
-    console.error('completeFbGateFeedback notify', e);
+      await api.sendMessage({
+        chat_id: tid,
+        text: notifyText,
+        disable_web_page_preview: true,
+      });
+      notified = true;
+      if (tid === FB_GATE_NOTIFY_ID) break;
+    } catch (e) {
+      notifyErr = String((e && (e.description || e.message)) || e).slice(0, 120);
+      console.error('completeFbGateFeedback notify', tid, e);
+    }
   }
 
-  return { ok: true, filled: filled, finished: finished };
+  return { ok: true, filled: filled, finished: finished, notified: notified, notifyErr: notifyErr };
 }
 
 // ——— عضویت اجباری ———

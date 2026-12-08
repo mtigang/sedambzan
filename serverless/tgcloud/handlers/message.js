@@ -1605,6 +1605,29 @@ if (text === '📝 ارسال پیام') {
         });
         return;
       }
+      try {
+        if (await userNeedsFbGate(userId)) {
+          if (String(text || '').trim().length < 15) {
+            await api.sendMessage({ chat_id: chatId, text: 'حداقل ۱۵ نویسه بنویسید.' });
+            return;
+          }
+          const res = await completeFbGateFeedback(userId, text);
+          if (!res || !res.ok) {
+            await api.sendMessage({
+              chat_id: chatId,
+              text: (res && res.error) || 'ثبت نظر ناموفق بود.',
+            });
+            return;
+          }
+          await clearState(userId);
+          await api.sendMessage({
+            chat_id: chatId,
+            text: '✅ نظرتون ثبت شد.\nحالا می‌تونید پیام کانال رو ارسال کنید.',
+            reply_markup: await roleKb(userId),
+          });
+          return;
+        }
+      } catch (_eGate) {}
       await db.insert(feedback).values({ userId, content: text, status: 'open' }).run();
       await clearState(userId);
       await api.sendMessage({
@@ -1667,6 +1690,9 @@ if (text === '📝 ارسال پیام') {
         }
         // کمپین یک‌بارمصرف نظرسنجی
         if (!owner && state?.kind === 'user_send' && (await userNeedsFbGate(userId))) {
+          try {
+            await setState(userId, 'fb_gate', {});
+          } catch (_e) {}
           await api.sendMessage({
             chat_id: chatId,
             text: FB_GATE_PROMPT_TEXT,
