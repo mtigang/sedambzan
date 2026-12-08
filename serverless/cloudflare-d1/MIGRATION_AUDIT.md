@@ -3,7 +3,17 @@
 Branch: `feature/aral-cloudflare-runtime`
 Status: **NOT READY FOR PRODUCTION**
 
-This audit is based on the source tree at the current branch head. It is not a claim that the migration is complete.
+This audit records implementation progress and remaining gates. It is not a claim that the migration is complete.
+
+## Agreed rollout strategy
+
+The first milestone is to make the Cloudflare-hosted bot work with a clean, empty D1 database. Restoring current production data is deliberately deferred until the new runtime is implemented and passes isolated testing.
+
+- Keep the existing Telegram Serverless bot and its database untouched while building and testing the Cloudflare runtime.
+- Do not export, import, or copy production user/channel/message data during the initial runtime build.
+- Design the schema and future backup/restore tooling so a later export file can be validated and imported in bounded batches.
+- Once Telegram's existing service is available and the Cloudflare bot is ready, create a fresh backup from the old bot, restore it into production D1, reconcile counts and invariants, then perform a controlled cutover.
+- The staging D1 database is non-production and currently contains only the schema, not a restored production dataset.
 
 ## Findings
 
@@ -28,39 +38,44 @@ A first-pass scan counted at least 173 direct `db.*` references in the primary r
 
 This is a count of source references, not a verified count of unique SQL statements or runtime operations. Additional files and indirect database paths still require a complete scan.
 
-The six principal libraries alone contain 67 select, 14 insert, 18 update, and 15 delete builder calls, plus raw SQL fragments. Replacing only `dbutil.js` would leave substantial live database traffic on Telegram Serverless SQLite. The current SDK documents raw `db.run/all/get/values` methods and a fluent builder, but does not document a query-compilation hook that can transparently redirect existing builder objects to an external database. A correct migration therefore requires a project-owned SQL/parameter adapter or explicit rewriting of each call site; a simple import swap is not compatible.
+The six principal libraries alone contain 67 select, 14 insert, 18 update, and 15 delete builder calls, plus raw SQL fragments. Replacing only `dbutil.js` would leave substantial live database traffic on Telegram Serverless SQLite. A correct migration requires a project-owned SQL/parameter adapter or explicit rewriting of each call site; a simple import swap is not compatible.
 
 ### Schema
 
-The current migration declares the same 14 table names as `schema.js`. A manual column-by-column review of the declarations found the migration columns, names, nullability and defaults aligned in the inspected schema. This is a source review only; it is not yet a live D1 schema introspection test.
+The current migration declares the same 14 table names as `schema.js`. A manual column-by-column review found the inspected columns, names, nullability and defaults aligned. This is a source review, not a complete runtime compatibility test.
 
 ### Authentication and secret handling
 
-The transport `tgcloud/lib/d1_client.js` has been changed to require endpoint/key as explicit caller-supplied configuration; it no longer reads credentials from SQLite. This prevents accidental use of the bot database as a secret store. However, the current bot runtime has no documented general-purpose secret injection API for ordinary update handlers, so there is still no production-safe credential source. Do not wire in or enable the transport until that gap is resolved.
-
-The current bot has no Mini App flow. Telegram Serverless documents Mini App endpoints as a place for calls to outside services with secrets, but endpoints are invoked through the Mini App and are not a general secret-injection API for bot handlers. The December 8, 2026 SDK documentation now exposes `fetch`, `kv`, and `cache`. `kv` is persistent and shared across modules; it is useful for configuration but is not an isolated secret vault. A value stored in bot-readable SQLite or shared KV must not be described as confidential from all bot modules. A supported, owner-authenticated secret-injection mechanism must be established before switching the bot to D1. No credential should be committed to this repository or pasted into chat.
+The Cloudflare Worker must receive Telegram credentials through Worker secrets, never source code, GitHub, bot-readable SQLite, or shared bot-readable KV. The Cloudflare runtime should use a direct D1 binding rather than the old Telegram Serverless bridge. No credentials should be committed to this repository or pasted into chat.
 
 ### Tests and data transfer
 
 - Worker tests exist but have not yet been executed.
 - Tests currently mock the D1 binding; they are not Cloudflare integration tests.
-- A non-production D1 database named `aral-staging` has been provisioned in the connected Cloudflare account (EU jurisdiction). The 14 application tables from `0001_init.sql` were applied and verified through `sqlite_master`. The database currently reports 16 total tables: 14 application tables plus `_cf_KV` and `runtime_updates`; the latter two are not part of the canonical 14-table schema and require provenance review.
-- No production data has been exported or imported.
-- No row-count/checksum reconciliation has been performed.
-- The first feature module (`users.js`) has been ported into a new Cloudflare-native repository at `src/repositories/users.js`; it is not wired into the production bot. Other bot modules remain on Telegram Serverless.
-- The D1 transport now fails closed unless a trusted caller supplies credentials; no such production caller exists yet.
+- A non-production D1 database named `aral-staging` has been provisioned in the connected Cloudflare account (EU jurisdiction). The 14 application tables from `0001_init.sql` were applied and verified. The database reports 16 total tables: 14 application tables plus `_cf_KV` and `runtime_updates`; the latter two are not part of the canonical schema and must not be deleted without provenance review.
+- No production data has been exported or imported. This is intentional under the agreed rollout strategy.
+- The first feature module (`users.js`) has been ported into `src/repositories/users.js`; it is not wired into the live bot. Other bot modules remain to be ported.
+- Five SQL patterns used by the users repository passed D1 `EXPLAIN` checks. This does not constitute end-to-end repository testing.
 
-## Work started on `feature/aral-cloudflare-runtime`\n\n- Added `src/db.js`: native D1 prepared-statement helpers (`all`, `first`, `run`, `batch`, `exec`).\n- Added `src/telegram.js`: Telegram Bot API client reading `TELEGRAM_BOT_TOKEN` from a Worker secret binding.\n- Added `src/repositories/users.js`: first port of user upsert, role/admin checks, block list and blocked-user pagination. Owner IDs are injected into the repository factory rather than copied from the old static config.\n- Updated `wrangler.toml` to target the isolated `aral-staging` database and Worker name `aral-cloudflare-bot`. This is a staging config; no deployment was performed.\n- Verified the D1 schema table list and ran `EXPLAIN` checks for the five SQL patterns used by the ported users repository. No user rows were inserted or modified during these checks.\n\n## Required completion gates
+## Work started on `feature/aral-cloudflare-runtime`
+
+- Added `src/db.js`: native D1 prepared-statement helpers (`all`, `first`, `run`, `batch`, `exec`).
+- Added `src/telegram.js`: Telegram Bot API client reading `TELEGRAM_BOT_TOKEN` from a Worker secret binding.
+- Added `src/repositories/users.js`: first port of user upsert, role/admin checks, block list and blocked-user pagination.
+- Updated `wrangler.toml` to target the isolated `aral-staging` database and Worker name `aral-cloudflare-bot`. No deployment was performed.
+- Verified the D1 schema table list and ran SQL `EXPLAIN` checks. No production rows were copied or modified.
+
+## Required completion gates
 
 1. Inventory every database call and every SQL/raw-SQL path in deployed modules.
-2. Implement a compatible D1 data layer, including result shapes, timestamps, transactions/batches, and error semantics.
-3. Establish secure credential delivery that does not put the Worker key in source, GitHub, bot-readable SQLite, or bot-readable KV.
-4. Add tests for each data-layer operation and regression tests for all bot workflows.
-5. Run isolated integration tests against a non-production D1 database.
-6. Export production data with the existing export path, import in bounded batches, and reconcile every table's row counts and key invariants.
-7. Perform a controlled cutover with a verified rollback plan.
-8. Only then make the PR ready for review/merge and deploy.
+2. Implement the full Cloudflare-native data layer and port every bot feature.
+3. Establish secure Worker secret configuration.
+4. Add unit and regression tests for all bot workflows.
+5. Run isolated integration tests against the empty staging D1 database.
+6. Implement and test a versioned backup/restore format using synthetic staging data; do not require production data for this work.
+7. Only after the Cloudflare runtime is stable and Telegram's existing service is available, export the live data, restore it into production D1 in bounded batches, and reconcile row counts and key invariants.
+8. Perform a controlled cutover with a verified rollback plan and explicit owner approval.
 
 ## Production safety
 
-Do not run `tgcloud push`, apply a production D1 migration, delete or alter the existing Telegram Serverless database, or switch the live bot to D1 until all gates above pass and the owner explicitly approves the cutover.
+Do not run `tgcloud push`, alter the existing Telegram Serverless database, deploy a production Worker, change the live webhook, or switch the live bot to D1 until the implementation and test gates pass and the owner explicitly approves the cutover.
