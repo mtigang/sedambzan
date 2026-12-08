@@ -71,9 +71,10 @@ export default {
       return json({ error: "not_found" }, 404);
     }
 
-    if (!env.WEBHOOK_SECRET || !constantTimeEqual(
+    const webhookSecret = env.TELEGRAM_WEBHOOK_SECRET || env.WEBHOOK_SECRET;
+    if (!webhookSecret || !constantTimeEqual(
       request.headers.get("X-Telegram-Bot-Api-Secret-Token"),
-      env.WEBHOOK_SECRET,
+      webhookSecret,
     )) {
       return json({ error: "unauthorized" }, 401);
     }
