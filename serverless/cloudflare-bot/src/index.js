@@ -1,5 +1,5 @@
-import messageHandler from "../../tgcloud/handlers/message.js";
-import callbackHandler from "../../tgcloud/handlers/callback_query.js";
+import messageHandler from "./handlers/message.js";
+import callbackHandler from "./handlers/callback_query.js";
 import { runWithRuntime } from "./runtime/sdk.js";
 
 const WEBHOOK_PATH = "/telegram/webhook";
