@@ -1,9 +1,9 @@
-name = "aral-d1-bridge"
+name = "aral-cloudflare-bot"
 main = "src/index.js"
 compatibility_date = "2026-12-09"
 
 [[d1_databases]]
 binding = "DB"
-database_name = "aral-prod"
-database_id = "REPLACE_WITH_D1_DATABASE_ID"
+database_name = "aral-staging"
+database_id = "9f785d7e-1257-4e2e-8fb9-ab6b6e782ac3"
 migrations_dir = "migrations"
