@@ -1,6 +1,6 @@
 # Cloudflare D1 Migration — Engineering Audit
 
-Branch: `feature/cloudflare-d1-migration`
+Branch: `feature/aral-cloudflare-runtime`
 Status: **NOT READY FOR PRODUCTION**
 
 This audit is based on the source tree at the current branch head. It is not a claim that the migration is complete.
@@ -44,13 +44,13 @@ The current bot has no Mini App flow. Telegram Serverless documents Mini App end
 
 - Worker tests exist but have not yet been executed.
 - Tests currently mock the D1 binding; they are not Cloudflare integration tests.
-- No live D1 database has been created or migrated by this branch.
+- A non-production D1 database named `aral-staging` has been provisioned in the connected Cloudflare account (EU jurisdiction). The 14 application tables from `0001_init.sql` were applied and verified through `sqlite_master`. The database currently reports 16 total tables: 14 application tables plus `_cf_KV` and `runtime_updates`; the latter two are not part of the canonical 14-table schema and require provenance review.
 - No production data has been exported or imported.
 - No row-count/checksum reconciliation has been performed.
-- No bot modules have been switched to D1.
+- The first feature module (`users.js`) has been ported into a new Cloudflare-native repository at `src/repositories/users.js`; it is not wired into the production bot. Other bot modules remain on Telegram Serverless.
 - The D1 transport now fails closed unless a trusted caller supplies credentials; no such production caller exists yet.
 
-## Required completion gates
+## Work started on `feature/aral-cloudflare-runtime`\n\n- Added `src/db.js`: native D1 prepared-statement helpers (`all`, `first`, `run`, `batch`, `exec`).\n- Added `src/telegram.js`: Telegram Bot API client reading `TELEGRAM_BOT_TOKEN` from a Worker secret binding.\n- Added `src/repositories/users.js`: first port of user upsert, role/admin checks, block list and blocked-user pagination. Owner IDs are injected into the repository factory rather than copied from the old static config.\n- Updated `wrangler.toml` to target the isolated `aral-staging` database and Worker name `aral-cloudflare-bot`. This is a staging config; no deployment was performed.\n- Verified the D1 schema table list and ran `EXPLAIN` checks for the five SQL patterns used by the ported users repository. No user rows were inserted or modified during these checks.\n\n## Required completion gates
 
 1. Inventory every database call and every SQL/raw-SQL path in deployed modules.
 2. Implement a compatible D1 data layer, including result shapes, timestamps, transactions/batches, and error semantics.
