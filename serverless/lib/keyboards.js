@@ -261,6 +261,7 @@ export function settingsKeyboard(botOn, fridayOn, viewerId) {
   const rows = [
       [{ text: '🛑 انواع غیرفعال‌سازی' }, { text: '🔐 عضویت اجباری' }],
       [{ text: '📣 اطلاعیه' }],
+      [{ text: '📸 ثبت اطلاعیه عکس' }, { text: '🧪 تست اطلاعیه عکس' }],
       [{ text: '⏰ ساعت کاری' }, { text: '🧪 تست کانال‌ها' }],
       [{ text: '🕐 حالت شیفت ۱۲/۲۴' }],
       [{ text: '🚫 بن کاربر' }, { text: '📋 لیست بن‌شدگان' }],

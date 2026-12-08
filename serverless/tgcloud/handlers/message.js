@@ -4970,7 +4970,124 @@ let note =
       return;
     }
 
-    if (owner && text === '📣 اطلاعیه') {
+    
+    if (owner && text === '📸 ثبت اطلاعیه عکس') {
+      try { await clearState(userId); } catch (_e) {}
+      try {
+        await setState(userId, 'media_ann_wait', {});
+      } catch (_e) {}
+      await api.sendMessage({
+        chat_id: chatId,
+        text:
+          '📸 ثبت اطلاعیه عکس برای ارسال انبوه\n\n' +
+          'یک پیام بفرستید که:\n' +
+          '• عکس داشته باشد\n' +
+          '• زیرش کپشن/متن باشد\n\n' +
+          'بعد از ثبت، با «🧪 تست اطلاعیه عکس» برای خودتان تست کنید.',
+        reply_markup: sanitizeMarkup(backKeyboard()),
+      });
+      return;
+    }
+
+    if (owner && state?.kind === 'media_ann_wait') {
+      const photos = message.photo;
+      if (!photos || !photos.length) {
+        await api.sendMessage({
+          chat_id: chatId,
+          text: 'لطفاً یک عکس با کپشن بفرستید (نه فقط متن).',
+          reply_markup: sanitizeMarkup(backKeyboard()),
+        });
+        return;
+      }
+      const fileId = photos[photos.length - 1].file_id;
+      const caption = message.caption != null ? String(message.caption) : (text ? String(text) : '');
+      let entities = null;
+      try {
+        if (message.caption_entities && message.caption_entities.length) {
+          entities = message.caption_entities;
+        }
+      } catch (_e) {}
+      const draft = {
+        fileId: fileId,
+        caption: caption,
+        entities: entities,
+        at: Date.now(),
+        by: userId,
+      };
+      try {
+        await settingSet('media_ann_draft', JSON.stringify(draft));
+      } catch (e) {
+        await api.sendMessage({
+          chat_id: chatId,
+          text: 'خطا در ذخیره پیش‌نویس: ' + String((e && e.message) || e).slice(0, 120),
+          reply_markup: await roleKb(userId),
+        });
+        return;
+      }
+      try { await clearState(userId); } catch (_e) {}
+      const on = await isBotOn();
+      const fri = await isFridayMode();
+      await api.sendMessage({
+        chat_id: chatId,
+        text:
+          '✅ اطلاعیه عکس ثبت شد.\n\n' +
+          '• file_id ذخیره شد\n' +
+          '• طول کپشن: ' +
+          String(caption.length) +
+          ' نویسه\n\n' +
+          'حالا «🧪 تست اطلاعیه عکس» را بزنید تا همان پیام برای خودتان ارسال شود.',
+        reply_markup: settingsKeyboard(on, fri, userId),
+      });
+      return;
+    }
+
+    if (owner && text === '🧪 تست اطلاعیه عکس') {
+      let draft = null;
+      try {
+        const raw = await settingGet('media_ann_draft', '');
+        if (raw) draft = JSON.parse(String(raw));
+      } catch (_e) {}
+      if (!draft || !draft.fileId) {
+        await api.sendMessage({
+          chat_id: chatId,
+          text: 'پیش‌نویسی ثبت نشده. اول «📸 ثبت اطلاعیه عکس» را بزنید و عکس+کپشن بفرستید.',
+          reply_markup: await roleKb(userId),
+        });
+        return;
+      }
+      try {
+        const payload = {
+          chat_id: chatId,
+          photo: draft.fileId,
+        };
+        if (draft.caption) {
+          payload.caption = String(draft.caption).slice(0, 1024);
+          if (draft.entities && Array.isArray(draft.entities) && draft.entities.length) {
+            payload.caption_entities = draft.entities;
+          }
+        }
+        await api.sendPhoto(payload);
+        await api.sendMessage({
+          chat_id: chatId,
+          text:
+            '✅ تست موفق بود — همین عکس+کپشن ذخیره شده و آماده ارسال انبوه است.\n' +
+            'ثبت‌کننده: ' +
+            (draft.by || '—') +
+            '\nزمان: ' +
+            (draft.at ? new Date(draft.at).toISOString() : '—'),
+        });
+      } catch (e) {
+        await api.sendMessage({
+          chat_id: chatId,
+          text:
+            '❌ تست ناموفق:\n' +
+            String((e && (e.description || e.message)) || e).slice(0, 200),
+        });
+      }
+      return;
+    }
+
+if (owner && text === '📣 اطلاعیه') {
       try {
         await clearState(userId);
         let active = [];
