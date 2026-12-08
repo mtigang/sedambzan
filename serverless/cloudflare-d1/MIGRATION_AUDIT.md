@@ -36,7 +36,7 @@ The current migration declares the same 14 table names as `schema.js`. A manual 
 
 ### Authentication and secret handling
 
-The prototype `lib/d1_client.js` currently reads the Worker bearer key from the existing Telegram Serverless `settings` table. **This is not accepted as a secure production secret path**: runtime modules that can read the settings table could also read that key. Do not configure or enable this prototype with a production key.
+The transport `tgcloud/lib/d1_client.js` has been changed to require endpoint/key as explicit caller-supplied configuration; it no longer reads credentials from SQLite. This prevents accidental use of the bot database as a secret store. However, the current bot runtime has no documented general-purpose secret injection API for ordinary update handlers, so there is still no production-safe credential source. Do not wire in or enable the transport until that gap is resolved.
 
 The current bot has no Mini App flow. Telegram Serverless documents Mini App endpoints as a place for calls to outside services with secrets, but endpoints are invoked through the Mini App and are not a general secret-injection API for bot handlers. The December 8, 2026 SDK documentation now exposes `fetch`, `kv`, and `cache`. `kv` is persistent and shared across modules; it is useful for configuration but is not an isolated secret vault. A value stored in bot-readable SQLite or shared KV must not be described as confidential from all bot modules. A supported, owner-authenticated secret-injection mechanism must be established before switching the bot to D1. No credential should be committed to this repository or pasted into chat.
 
@@ -48,6 +48,7 @@ The current bot has no Mini App flow. Telegram Serverless documents Mini App end
 - No production data has been exported or imported.
 - No row-count/checksum reconciliation has been performed.
 - No bot modules have been switched to D1.
+- The D1 transport now fails closed unless a trusted caller supplies credentials; no such production caller exists yet.
 
 ## Required completion gates
 
