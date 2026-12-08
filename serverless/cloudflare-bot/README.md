@@ -13,11 +13,12 @@ to Cloudflare D1 through Drizzle ORM.
 - Request-scoped Telegram Bot API and Drizzle D1 adapters. Request context is
   isolated with `AsyncLocalStorage`, avoiding a process-global mutable DB/API
   object when Worker requests overlap.
-- Existing message and callback handlers are imported directly from
-  `../tgcloud/handlers`; the existing `lib/*` modules are resolved by
-  Wrangler aliases.
-- D1 schema expressed with Drizzle SQLite tables and mapped to the existing
-  14-table SQL migration.
+- Vendored copies of the current message/callback handlers and `lib/*`
+  business logic under `src/handlers` and `src/lib`. Wrangler aliases map
+  `sdk`, `sdk/db`, and `schema` to Cloudflare-compatible implementations.
+- A `sync-source` command to refresh those copies from `../tgcloud`.
+- D1 schema expressed with Drizzle SQLite tables and the complete 14-table
+  initial SQL migration.
 - Durable webhook update claim/lease table to reduce duplicate processing
   when Telegram retries webhook deliveries.
 - `GET /health` for a minimal D1 connectivity check.
@@ -48,7 +49,9 @@ From this directory:
 
 ```sh
 npm install
+npm run sync-source
 npx wrangler d1 migrations apply aral-prod --local
+npm test
 npm run check
 ```
 
@@ -91,11 +94,12 @@ full regression checks have passed.
 - `src/index.js`: webhook authentication, update lease, dispatch and health.
 - `src/runtime/sdk.js`: compatibility surface for `sdk` imports. It binds
   Drizzle and Telegram API calls to the active request.
-- `src/schema.js`: Drizzle SQLite schema corresponding to
+- `src/schema.js`: Drizzle SQLite schema corresponding to the original
   `../schema.js` and `migrations/0001_init.sql`.
 - `migrations/`: D1 schema and webhook processing metadata.
-- Wrangler aliases map `sdk`, `sdk/db`, `schema`, and `lib/*` to the
-  Cloudflare-compatible replacements/existing business logic.
+- `src/handlers` and `src/lib`: vendored copies of current bot code. After
+  changing Telegram Serverless source, run `npm run sync-source` and review
+  the resulting diff before committing.
 
 ## Remaining completion gates
 
