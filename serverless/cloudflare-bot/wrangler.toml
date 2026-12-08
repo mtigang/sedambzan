@@ -10,7 +10,7 @@ enabled = true
 sdk = "./src/runtime/sdk.js"
 "sdk/db" = "drizzle-orm"
 schema = "./src/schema.js"
-lib = "../tgcloud/lib"
+lib = "./src/lib"
 
 [[d1_databases]]
 binding = "DB"
