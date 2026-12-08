@@ -139,6 +139,10 @@ import {
   isFridayMode,
   setFridayMode,
   isQueueBusyMode,
+  userNeedsFbGate,
+  completeFbGateFeedback,
+  FB_GATE_PROMPT_TEXT,
+  fbGateWriteKeyboard,
   syncAutoQueueBusy,
   QUEUE_BUSY_TEXT,
   queueBusyUserText,
@@ -1612,6 +1616,33 @@ if (text === '📝 ارسال پیام') {
       return;
     }
 
+    if (state?.kind === 'fb_gate' && text) {
+      const body = String(text || '').trim();
+      if (body.length < 15) {
+        await api.sendMessage({
+          chat_id: chatId,
+          text: 'حداقل ۱۵ نویسه بنویسید.',
+        });
+        return;
+      }
+      const res = await completeFbGateFeedback(userId, body);
+      if (!res || !res.ok) {
+        await api.sendMessage({
+          chat_id: chatId,
+          text: (res && res.error) || 'ثبت نظر ناموفق بود.',
+        });
+        return;
+      }
+      await clearState(userId);
+      await api.sendMessage({
+        chat_id: chatId,
+        text: '✅ نظرتون ثبت شد.\nحالا می‌تونید پیام کانال رو ارسال کنید.',
+        reply_markup: await roleKb(userId),
+      });
+      return;
+    }
+
+
     if ((state?.kind === 'user_send' || state?.kind === 'admin_as_user') && text) {
       try {
         // درِ ساعت کاری اینجا برداشته شد؛ بعد از تشخیص کانال، شیفت فعال چک می‌شود
@@ -1634,6 +1665,16 @@ if (text === '📝 ارسال پیام') {
           });
           return;
         }
+        // کمپین یک‌بارمصرف نظرسنجی
+        if (!owner && state?.kind === 'user_send' && (await userNeedsFbGate(userId))) {
+          await api.sendMessage({
+            chat_id: chatId,
+            text: FB_GATE_PROMPT_TEXT,
+            reply_markup: sanitizeMarkup(fbGateWriteKeyboard()),
+          });
+          return;
+        }
+
         const v = validateAndFix(message);
         if (!v.ok) {
           await api.sendMessage({

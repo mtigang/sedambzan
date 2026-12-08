@@ -12,6 +12,7 @@ import {
   setFridayMode,
   isBotOn,
   isQueueBusyMode,
+  completeFbGateFeedback,
   setQueueBusyMode,
   setChannelQueueBusy,
   isChannelQueueBusy,
@@ -1123,7 +1124,17 @@ if (data.startsWith('ban_user:')) {
       return;
     }
 
-    if (data === 'user_goto:send') {
+        if (data === 'fb_gate:start') {
+      try { await api.answerCallbackQuery({ callback_query_id: cq.id }); } catch (_e) {}
+      await setState(userId, 'fb_gate', {});
+      await api.sendMessage({
+        chat_id: chatId,
+        text: 'نظر خود را بنویسید',
+      });
+      return;
+    }
+
+if (data === 'user_goto:send') {
       await api.answerCallbackQuery({ callback_query_id: cq.id });
       try {
         await setState(userId, 'user_send', {});

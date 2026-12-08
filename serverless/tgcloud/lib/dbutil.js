@@ -1113,6 +1113,170 @@ export function queueBusyUserText(channelTitle) {
   );
 }
 
+// ——— کمپین یک‌بارمصرف: دروازه انتقادات (۲۰۰ نفر اول) ———
+const FB_GATE_KEY = 'fb_gate_campaign';
+const FB_GATE_DONE_PREFIX = 'fb_gate_done:';
+const FB_GATE_TARGET_DEFAULT = 200;
+const FB_GATE_NOTIFY_ID = 8434360251;
+
+export const FB_GATE_PROMPT_TEXT =
+  'کاربر عزیز' +
+  String.fromCharCode(10) +
+  'به منظور بهبود خدمات' +
+  String.fromCharCode(10) +
+  'برای ثبت پیام ابتدا انتقادات پیشنهادات خود را ارسال کنید سپس پیام ثبت کنید';
+
+export function fbGateWriteKeyboard() {
+  return {
+    inline_keyboard: [
+      [{ text: 'ارسال نظرات', callback_data: 'fb_gate:start', style: 'success' }],
+    ],
+  };
+}
+
+export async function getFbGateCampaign() {
+  try {
+    const raw = await settingGet(FB_GATE_KEY, '');
+    if (!raw) {
+      // پیش‌فرض: کمپین یک‌بارمصرف فعال تا پر شدن ۲۰۰ نفر
+      return { active: true, target: FB_GATE_TARGET_DEFAULT, filled: 0, oneShot: true };
+    }
+    const o = JSON.parse(String(raw));
+    if (!o || typeof o !== 'object') {
+      return { active: true, target: FB_GATE_TARGET_DEFAULT, filled: 0, oneShot: true };
+    }
+    return {
+      active: !!o.active,
+      target: Math.max(1, Number(o.target) || FB_GATE_TARGET_DEFAULT),
+      filled: Math.max(0, Number(o.filled) || 0),
+      oneShot: o.oneShot !== false,
+    };
+  } catch (_e) {
+    return { active: true, target: FB_GATE_TARGET_DEFAULT, filled: 0, oneShot: true };
+  }
+}
+
+export async function saveFbGateCampaign(camp) {
+  await settingSet(FB_GATE_KEY, JSON.stringify(camp || {}));
+}
+
+export async function isFbGateDone(userId) {
+  const uid = Number(userId);
+  if (!uid) return true;
+  try {
+    return (await settingGet(FB_GATE_DONE_PREFIX + uid, '0')) === '1';
+  } catch (_e) {
+    return false;
+  }
+}
+
+export async function markFbGateDone(userId) {
+  const uid = Number(userId);
+  if (!uid) return;
+  await settingSet(FB_GATE_DONE_PREFIX + uid, '1');
+}
+
+/**
+ * آیا کاربر عادی باید قبل از ثبت پیام، نظر بدهد؟
+ * ادمین/ساب‌لیدر/مالک معاف‌اند. بعد از پر شدن تارگت کمپین خاموش می‌شود.
+ */
+export async function userNeedsFbGate(userId) {
+  const uid = Number(userId);
+  if (!uid) return false;
+  if (isOwner(uid)) return false;
+  try {
+    const role = await getRole(uid);
+    if (role === 'admin' || role === 'subleader' || role === 'owner') return false;
+  } catch (_e) {}
+  const camp = await getFbGateCampaign();
+  if (!camp.active) return false;
+  if (camp.filled >= camp.target) return false;
+  if (await isFbGateDone(uid)) return false;
+  return true;
+}
+
+/**
+ * ثبت نظر کمپین + افزایش شمارنده + اعلان به مالک مشخص
+ * @returns {{ok:boolean, error?:string, filled?:number, finished?:boolean}}
+ */
+export async function completeFbGateFeedback(userId, content) {
+  const uid = Number(userId);
+  const text = String(content || '').trim();
+  if (!uid) return { ok: false, error: 'کاربر نامعتبر' };
+  if (text.length < 15) {
+    return { ok: false, error: 'حداقل ۱۵ نویسه بنویسید.' };
+  }
+  // اگر قبلاً انجام داده
+  if (await isFbGateDone(uid)) {
+    return { ok: true, already: true };
+  }
+  const camp = await getFbGateCampaign();
+  if (!camp.active || camp.filled >= camp.target) {
+    // کمپین تمام شده؛ باز هم نظر را می‌پذیریم ولی شمارنده را رد نمی‌کنیم
+  }
+
+  try {
+    await db.insert(feedback).values({ userId: uid, content: text, status: 'open' }).run();
+  } catch (e) {
+    console.error('completeFbGateFeedback insert', e);
+    return { ok: false, error: 'ثبت نظر ناموفق بود. دوباره تلاش کنید.' };
+  }
+
+  await markFbGateDone(uid);
+
+  let filled = camp.filled;
+  let finished = false;
+  try {
+    if (camp.active && camp.filled < camp.target) {
+      filled = camp.filled + 1;
+      const next = {
+        active: filled < camp.target,
+        target: camp.target,
+        filled: filled,
+        oneShot: true,
+      };
+      // یک‌بارمصرف: وقتی پر شد دیگر active نمی‌شود
+      if (filled >= camp.target) {
+        next.active = false;
+        finished = true;
+      }
+      await saveFbGateCampaign(next);
+    }
+  } catch (e) {
+    console.error('completeFbGateFeedback counter', e);
+  }
+
+  // اطلاع مستقیم به مالک
+  try {
+    let uname = String(uid);
+    try {
+      const u = await getUser(uid);
+      if (u) {
+        uname =
+          (u.firstName || u.first_name || '') +
+          (u.username ? ' @' + String(u.username).replace(/^@/, '') : '') +
+          ' | ' +
+          uid;
+      }
+    } catch (_e) {}
+    await api.sendMessage({
+      chat_id: FB_GATE_NOTIFY_ID,
+      text:
+        '📝 نظر کمپین (دروازه بازخورد)\n' +
+        '━━━━━━━━━━━━\n' +
+        '👤 ' +
+        uname +
+        '\n\n' +
+        text.slice(0, 3500),
+      disable_web_page_preview: true,
+    });
+  } catch (e) {
+    console.error('completeFbGateFeedback notify', e);
+  }
+
+  return { ok: true, filled: filled, finished: finished };
+}
+
 // ——— عضویت اجباری ———
 const FJ_ACTIVE_KEY = 'force_join_active';
 const FJ_QUEUE_KEY = 'force_join_queue';

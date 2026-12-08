@@ -12,6 +12,7 @@ import {
   isBotOn,
   isFridayMode,
   isQueueBusyMode,
+  userNeedsFbGate,
   syncAutoQueueBusy,
   isChannelOpen,
   isChannelAdMode,
@@ -84,6 +85,24 @@ export async function submitUserMessage(userId, text) {
           ok: false,
           error: '🔐 برای استفاده از ربات باید در کانال اعلام‌شده عضو شوید و در ربات «تأیید عضویت» را بزنید.',
           code: 'force_join',
+        };
+      }
+    } catch (_e) {}
+  }
+
+  // کمپین یک‌بارمصرف: نظر اجباری برای ۲۰۰ نفر اول
+  if (!owner) {
+    try {
+      if (await userNeedsFbGate(uid)) {
+        return {
+          ok: false,
+          error:
+            'کاربر عزیز' +
+            String.fromCharCode(10) +
+            'به منظور بهبود خدمات' +
+            String.fromCharCode(10) +
+            'برای ثبت پیام ابتدا انتقادات پیشنهادات خود را ارسال کنید سپس پیام ثبت کنید',
+          code: 'fb_gate',
         };
       }
     } catch (_e) {}
