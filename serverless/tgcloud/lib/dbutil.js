@@ -4280,40 +4280,43 @@ export async function listPendingForReviewer(adminId, opts) {
   let scanned = 0;
   let usedDirect = false;
 
-  // فقط کوئری‌های ایندکس‌شدهٔ کانال/وضعیت؛ سقف مجموع خواندن ۵۰۰ ردیف.
-  for (let ci = 0; ci < channelKeys.length && scanned < DIRECT_READ_BUDGET; ci++) {
-    const ck = channelKeys[ci];
-    const variants = keyVariants(ck);
-    for (let vi = 0; vi < variants.length && scanned < DIRECT_READ_BUDGET; vi++) {
-      const variant = variants[vi];
-      const remaining = DIRECT_READ_BUDGET - scanned;
-      let rows = [];
-      try {
-        rows = (await db
-          .select()
-          .from(messages)
-          .where(and(eq(messages.status, 'pending'), eq(messages.channelKey, variant)))
-          .orderBy(asc(messages.id))
-          .limit(Math.min(400, remaining))
-          .all()) || [];
-        usedDirect = true;
-      } catch (eDir) {
-        console.error('listPendingForReviewer direct', ck, variant, eDir);
-        continue;
-      }
-      scanned += rows.length;
-      for (let ri = 0; ri < rows.length; ri++) {
-        const row = rows[ri];
-        if (!row) continue;
-        const mid = Number(row.id);
-        if (!mid || seenId[mid]) continue;
-        if (String(row.status || '') !== 'pending') continue;
-        seenId[mid] = true;
-        pending.push(row);
-        const raw = String((row.channelKey ?? row.channel_key) || '');
-        const nk = normalizeChannelKey(raw) || raw || '?';
-        byChannel[nk] = (byChannel[nk] || 0) + 1;
-      }
+  // فقط کوئری‌های ایندکس‌شدهٔ کانال/وضعیت؛ بودجهٔ ۵۰۰ ردیفی بین کانال‌ها تقسیم می‌شود.
+  const queryTargets = [];
+  for (const ck of channelKeys) {
+    for (const variant of keyVariants(ck)) queryTargets.push({ channelKey: ck, variant: variant });
+  }
+  const perTargetBudget = queryTargets.length
+    ? Math.max(1, Math.ceil(DIRECT_READ_BUDGET / queryTargets.length))
+    : 0;
+  for (let qi = 0; qi < queryTargets.length && scanned < DIRECT_READ_BUDGET; qi++) {
+    const target = queryTargets[qi];
+    const remaining = DIRECT_READ_BUDGET - scanned;
+    let rows = [];
+    try {
+      rows = (await db
+        .select()
+        .from(messages)
+        .where(and(eq(messages.status, 'pending'), eq(messages.channelKey, target.variant)))
+        .orderBy(asc(messages.id))
+        .limit(Math.min(400, perTargetBudget, remaining))
+        .all()) || [];
+      usedDirect = true;
+    } catch (eDir) {
+      console.error('listPendingForReviewer direct', target.channelKey, target.variant, eDir);
+      continue;
+    }
+    scanned += rows.length;
+    for (let ri = 0; ri < rows.length; ri++) {
+      const row = rows[ri];
+      if (!row) continue;
+      const mid = Number(row.id);
+      if (!mid || seenId[mid]) continue;
+      if (String(row.status || '') !== 'pending') continue;
+      seenId[mid] = true;
+      pending.push(row);
+      const raw = String((row.channelKey ?? row.channel_key) || '');
+      const nk = normalizeChannelKey(raw) || raw || '?';
+      byChannel[nk] = (byChannel[nk] || 0) + 1;
     }
   }
 
