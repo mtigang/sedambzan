@@ -8,8 +8,8 @@ Telegram Serverless while moving persistent SQL storage to Cloudflare D1.
 This is **phase 1 only**:
 - D1 schema migration mirrors the tables in `serverless/schema.js`.
 - Worker exposes an authenticated, parameterized SQL endpoint.
-- No Telegram bot module is switched to this endpoint yet.
-- The bot-side secret-injection mechanism is not yet established.
+- A first Telegram Serverless transport module now exists at `tgcloud/lib/d1_client.js`. It uses the documented `sdk` outbound `fetch` and reads its endpoint/key from a protected setting in the existing tgcloud database.
+- The transport is deliberately not imported by the live `dbutil.js` yet. The Drizzle-style query-builder compatibility layer and full call-site migration are still outstanding.
 - Do not deploy the Telegram bot against D1 until the client adapter, secure
   credential delivery, migration verification, and integration tests are complete.
 
@@ -23,12 +23,12 @@ This is **phase 1 only**:
    `npx wrangler deploy`
 5. Add a Worker secret named `ARAL_API_KEY` using a newly generated random
    value. Never commit the secret or put it in this repository.
-6. **Do not connect the bot yet.** The currently published Telegram Serverless
-   SDK reference documents outbound HTTP and KV, but does not document a
-   dedicated runtime secret/environment-variable facility for bot modules.
-   KV is persistent application storage, not a secrets manager. A secure
-   credential-injection method must be confirmed before the bot client is
-   enabled; never hard-code the API key in a deployed module or commit it.
+6. Before enabling the bot transport, a trusted owner-only setup flow must
+   store `{ "endpoint": "https://<worker-host>", "apiKey": "<key>" }` as the
+   JSON value of the `cloudflare_d1_config` setting in the existing tgcloud DB.
+   This is a transitional credential store, not a dedicated secrets manager:
+   restrict who can change settings and rotate the key if source or database
+   access is compromised. Never hard-code the API key in source.
 
 ## API
 
