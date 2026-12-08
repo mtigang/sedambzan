@@ -9,8 +9,9 @@ This is **phase 1 only**:
 - D1 schema migration mirrors the tables in `serverless/schema.js`.
 - Worker exposes an authenticated, parameterized SQL endpoint.
 - No Telegram bot module is switched to this endpoint yet.
-- Do not deploy the Telegram bot against D1 until the client adapter, migration
-  verification, and integration tests are complete.
+- The bot-side secret-injection mechanism is not yet established.
+- Do not deploy the Telegram bot against D1 until the client adapter, secure
+  credential delivery, migration verification, and integration tests are complete.
 
 ## Provisioning
 
@@ -22,8 +23,12 @@ This is **phase 1 only**:
    `npx wrangler deploy`
 5. Add a Worker secret named `ARAL_API_KEY` using a newly generated random
    value. Never commit the secret or put it in this repository.
-6. Configure the same API key as a secret in the Telegram Serverless runtime
-   before enabling the D1 client.
+6. **Do not connect the bot yet.** The currently published Telegram Serverless
+   SDK reference documents outbound HTTP and KV, but does not document a
+   dedicated runtime secret/environment-variable facility for bot modules.
+   KV is persistent application storage, not a secrets manager. A secure
+   credential-injection method must be confirmed before the bot client is
+   enabled; never hard-code the API key in a deployed module or commit it.
 
 ## API
 
