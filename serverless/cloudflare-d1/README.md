@@ -8,10 +8,10 @@ Telegram Serverless while moving persistent SQL storage to Cloudflare D1.
 This is **phase 1 only**:
 - D1 schema migration mirrors the tables in `serverless/schema.js`.
 - Worker exposes an authenticated, parameterized SQL endpoint.
-- A first Telegram Serverless transport module now exists at `tgcloud/lib/d1_client.js`. It uses the documented `sdk` outbound `fetch` and reads its endpoint/key from a protected setting in the existing tgcloud database.
-- The transport is deliberately not imported by the live `dbutil.js` yet. The Drizzle-style query-builder compatibility layer and full call-site migration are still outstanding.
-- Do not deploy the Telegram bot against D1 until the client adapter, secure
-  credential delivery, migration verification, and integration tests are complete.
+- A low-level Telegram Serverless transport module exists at `tgcloud/lib/d1_client.js`. It uses the documented outbound `fetch` and requires endpoint/key to be passed by its caller.
+- The transport does **not** read credentials from SQLite or shared KV. Telegram Serverless currently documents no general-purpose secret-injection API for ordinary update handlers, so no production credential source has been established.
+- The transport is not imported by live bot modules. The Drizzle-style query-builder compatibility layer and full call-site migration are still outstanding.
+- Do not deploy the Telegram bot against D1 until a supported secret source, compatible data layer, migration verification, and integration tests are complete.
 
 ## Provisioning
 
@@ -23,12 +23,12 @@ This is **phase 1 only**:
    `npx wrangler deploy`
 5. Add a Worker secret named `ARAL_API_KEY` using a newly generated random
    value. Never commit the secret or put it in this repository.
-6. Before enabling the bot transport, a trusted owner-only setup flow must
-   store `{ "endpoint": "https://<worker-host>", "apiKey": "<key>" }` as the
-   JSON value of the `cloudflare_d1_config` setting in the existing tgcloud DB.
-   This is a transitional credential store, not a dedicated secrets manager:
-   restrict who can change settings and rotate the key if source or database
-   access is compromised. Never hard-code the API key in source.
+6. **Do not store the Worker key in the bot's SQLite database or shared KV.**
+   Those stores are readable by bot modules and are not an isolated secrets
+   manager. The ordinary update-handler runtime currently has no documented
+   general-purpose secret injection mechanism. Keep the bot transport disabled
+   until a supported secret-delivery mechanism is available. Never hard-code
+   the API key in source or paste it into chat.
 
 ## API
 
