@@ -1,96 +1,50 @@
-import { db, fetch } from 'sdk';
-import { eq } from 'sdk/db';
-import { settings } from '../schema.js';
-
-const CONFIG_KEY = 'cloudflare_d1_config';
-let cachedConfig = null;
+import { fetch } from 'sdk';
 
 /**
- * Transitional D1 transport for Telegram Serverless.
+ * D1 transport. Credentials must come from a trusted secret source supplied
+ * by the caller; never read them from bot-readable SQLite or shared KV.
  *
- * The endpoint and API key are read from the existing Telegram Serverless
- * settings table, never embedded in source. The setting must be written only
- * by a trusted owner-side setup path after the Worker has been deployed.
- *
- * This module is intentionally not wired into dbutil.js yet. Callers must not
- * switch over until the full query-builder compatibility layer is complete.
+ * Telegram Serverless currently documents no general-purpose secret
+ * injection API for ordinary update handlers. Keep this transport unused
+ * until such a source is available and verified.
  */
-async function loadConfig() {
-  if (cachedConfig) return cachedConfig;
-
-  const rows = await db.select({ value: settings.value })
-    .from(settings)
-    .where(eq(settings.key, CONFIG_KEY))
-    .limit(1)
-    .all();
-
-  const raw = rows && rows[0] && rows[0].value;
-  if (!raw) throw new Error('Cloudflare D1 is not configured');
-
-  let parsed;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    throw new Error('Cloudflare D1 configuration is invalid');
-  }
-
-  const endpoint = String(parsed.endpoint || '').trim().replace(/\/+$/, '');
-  const apiKey = String(parsed.apiKey || '').trim();
-
+function normalizeConfig(config) {
+  const endpoint = String(config?.endpoint || '').trim().replace(/\/+$/, '');
+  const apiKey = String(config?.apiKey || '').trim();
   if (!/^https:\/\//i.test(endpoint) || !apiKey) {
-    throw new Error('Cloudflare D1 configuration is incomplete');
+    throw new Error('D1 credentials are unavailable from a trusted secret source');
   }
-
-  cachedConfig = Object.freeze({ endpoint, apiKey });
-  return cachedConfig;
+  return { endpoint, apiKey };
 }
 
-/**
- * Execute one parameterized SQL statement through the authenticated Worker.
- * mode: all | first | run
- *
- * No automatic retries are performed: retrying a write after a network error
- * could duplicate a non-idempotent operation.
- */
-export async function d1Query(sql, params = [], mode = 'all') {
-  if (typeof sql !== 'string' || !sql.trim()) {
-    throw new TypeError('SQL statement is required');
-  }
+/** No automatic retries: a network error after a write may be ambiguous. */
+export async function d1Query(sql, params = [], mode = 'all', config) {
+  if (typeof sql !== 'string' || !sql.trim()) throw new TypeError('SQL statement is required');
   if (!Array.isArray(params)) throw new TypeError('SQL params must be an array');
-  if (!['all', 'first', 'run'].includes(mode)) {
-    throw new TypeError('Unsupported D1 query mode');
-  }
+  if (!['all', 'first', 'run'].includes(mode)) throw new TypeError('Unsupported D1 query mode');
 
-  const config = await loadConfig();
-  const response = await fetch(config.endpoint + '/v1/query', {
+  const trusted = normalizeConfig(config);
+  const response = await fetch(trusted.endpoint + '/v1/query', {
     method: 'POST',
     headers: {
-      authorization: 'Bearer ' + config.apiKey,
+      authorization: 'Bearer ' + trusted.apiKey,
       'content-type': 'application/json',
     },
     body: JSON.stringify({ sql, params, mode }),
   });
 
-  const text = await response.text();
+  const raw = await response.text();
   let payload;
   try {
-    payload = JSON.parse(text);
+    payload = JSON.parse(raw);
   } catch {
     throw new Error('Cloudflare D1 returned an invalid response (HTTP ' + response.status + ')');
   }
-
   if (!response.ok || !payload || payload.ok !== true) {
-    const reason = payload && payload.error ? payload.error : 'request_failed';
-    throw new Error('Cloudflare D1 request failed: ' + reason);
+    throw new Error('Cloudflare D1 request failed: ' + String(payload?.error || 'request_failed'));
   }
-
   if (mode === 'all') {
-    const result = payload.result;
-    return result && Array.isArray(result.results) ? result.results : [];
+    return Array.isArray(payload.result?.results) ? payload.result.results : [];
   }
   return payload.result == null ? null : payload.result;
-}
-
-export function clearD1ConfigCache() {
-  cachedConfig = null;
 }
