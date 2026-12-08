@@ -3,6 +3,7 @@ import callbackHandler from "../../tgcloud/handlers/callback_query.js";
 import { runWithRuntime } from "./runtime/sdk.js";
 
 const WEBHOOK_PATH = "/telegram/webhook";
+const UPDATE_LEASE_SECONDS = 90;
 
 function json(data, status = 200) {
   return new Response(JSON.stringify(data), {
@@ -23,14 +24,43 @@ function constantTimeEqual(left, right) {
   return diff === 0;
 }
 
+async function claimUpdate(db, updateId) {
+  const leaseUntil = Math.floor(Date.now() / 1000) + UPDATE_LEASE_SECONDS;
+  const claimed = await db.prepare(`
+    INSERT INTO runtime_updates (update_id, status, lease_until, attempts, updated_at)
+    VALUES (?, 'processing', ?, 1, unixepoch())
+    ON CONFLICT(update_id) DO UPDATE SET
+      status = 'processing',
+      lease_until = excluded.lease_until,
+      attempts = runtime_updates.attempts + 1,
+      updated_at = unixepoch()
+    WHERE runtime_updates.status != 'done'
+      AND runtime_updates.lease_until < unixepoch()
+    RETURNING update_id
+  `).bind(updateId, leaseUntil).first();
+
+  if (claimed) return "claimed";
+  const existing = await db.prepare(
+    "SELECT status FROM runtime_updates WHERE update_id = ?"
+  ).bind(updateId).first();
+  if (existing?.status === "done") return "done";
+  return "busy";
+}
+
+async function finishUpdate(db, updateId, status) {
+  await db.prepare(
+    "UPDATE runtime_updates SET status = ?, lease_until = 0, updated_at = unixepoch() WHERE update_id = ?"
+  ).bind(status, updateId).run();
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
 
     if (request.method === "GET" && url.pathname === "/health") {
       try {
-        const row = await env.DB.prepare("SELECT 1 AS ok").first();
-        return json({ ok: row?.ok === 1, service: "aral-cloudflare-bot" });
+        await env.DB.prepare("SELECT 1 AS ok").first();
+        return json({ ok: true, service: "aral-cloudflare-bot" });
       } catch (error) {
         console.error("health check failed", error);
         return json({ ok: false, error: "database_unavailable" }, 503);
@@ -59,6 +89,24 @@ export default {
       return json({ error: "invalid_json" }, 400);
     }
 
+    const updateId = Number(update?.update_id);
+    if (!Number.isSafeInteger(updateId) || updateId < 0) {
+      return json({ error: "invalid_update_id" }, 400);
+    }
+
+    let claim;
+    try {
+      claim = await claimUpdate(env.DB, updateId);
+    } catch (error) {
+      console.error("update claim failed", error);
+      return json({ error: "update_claim_failed" }, 503);
+    }
+    if (claim === "done") return json({ ok: true, duplicate: true });
+    if (claim === "busy") {
+      // Ask Telegram to retry after the active attempt finishes or its lease expires.
+      return json({ error: "update_in_progress" }, 503);
+    }
+
     try {
       await runWithRuntime(env, async () => {
         if (update?.callback_query) {
@@ -69,14 +117,18 @@ export default {
           await messageHandler(update.edited_message);
         }
       });
+      await finishUpdate(env.DB, updateId, "done");
       return json({ ok: true });
     } catch (error) {
+      try {
+        await finishUpdate(env.DB, updateId, "failed");
+      } catch (markError) {
+        console.error("failed to release update lease", markError);
+      }
       console.error("update processing failed", {
-        updateId: update?.update_id ?? null,
+        updateId,
         message: String(error?.stack || error).slice(0, 2000),
       });
-      // Non-2xx asks Telegram to retry the update. Handlers must therefore
-      // keep externally visible writes idempotent where possible.
       return json({ ok: false, error: "update_processing_failed" }, 500);
     }
   },
