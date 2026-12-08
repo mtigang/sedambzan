@@ -12,6 +12,7 @@ function envWithDb() {
           calls[calls.length - 1].params = params;
           return {
             async first() { return { ok: 1 }; },
+            async first() { return { ok: 1 }; },
             async all() { return { results: [{ value: 7 }], success: true }; },
             async run() { return { success: true, meta: { changes: 1 } }; },
           };
