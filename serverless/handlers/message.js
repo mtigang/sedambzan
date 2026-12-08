@@ -3086,12 +3086,15 @@ let note =
         const dateStr = now.date;
         const report = await buildOwnerChannelDayReport(myCh, dateStr);
         const body = await formatOwnerChannelDayReport(report);
+        const parts = Array.isArray(body) ? body : [body];
         const markup = subLeaderShiftDayNavInline(myCh, dateStr, false);
-        await api.sendMessage({
-          chat_id: chatId,
-          text: body.slice(0, 4000),
-          reply_markup: sanitizeMarkup(markup),
-        });
+        for (let pi = 0; pi < parts.length; pi++) {
+          await api.sendMessage({
+            chat_id: chatId,
+            text: String(parts[pi] || '').slice(0, 4000),
+            reply_markup: pi === parts.length - 1 ? sanitizeMarkup(markup) : undefined,
+          });
+        }
       } catch (e) {
         console.error('sl channel shifts', e);
         await api.sendMessage({

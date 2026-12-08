@@ -867,22 +867,24 @@ export async function formatOwnerChannelDayReport(report) {
   }
 
   text += 'فهرست شیفت‌ها\n';
+  const parts = [];
+  let chunk = text;
   for (const it of report.items) {
     let name = String(it.adminId || '—');
     try {
       if (it.adminId) name = displayName(await getUser(it.adminId), it.adminId);
     } catch (_e) {}
     const stFa = DAY_STATUS_FA[it.logical] || it.logical;
-    const start = String(it.startHm || '').slice(0, 5);
-    const end = String(it.endHm || '').slice(0, 5);
+    const startHm = String(it.startHm || '').slice(0, 5);
+    const endHm = String(it.endHm || '').slice(0, 5);
     const reviews = Number(it.reviewCount) || 0;
-    text +=
+    const block =
       '\n• ' +
       name +
       '\n  شروع: ' +
-      start +
+      startHm +
       ' · پایان: ' +
-      end +
+      endHm +
       '\n  مدت: ' +
       formatDurationFa(it.minutes) +
       '\n  بررسی‌ها: ' +
@@ -890,12 +892,15 @@ export async function formatOwnerChannelDayReport(report) {
       '\n  نتیجه شیفت: ' +
       stFa +
       '\n';
-    if (text.length > 3500) {
-      text += '\n… و موارد بیشتر';
-      break;
+    if (chunk.length + block.length > 3500) {
+      parts.push(chunk);
+      chunk = '📊 ادامه فهرست شیفت‌ها — «' + report.title + '»\n━━━━━━━━━━━━\n' + block;
+    } else {
+      chunk += block;
     }
   }
-  return text;
+  if (chunk) parts.push(chunk);
+  return parts.length === 1 ? parts[0] : parts;
 }
 
 /** جابه‌جایی تاریخ تقویمی تهران به صورت YYYY-MM-DD */

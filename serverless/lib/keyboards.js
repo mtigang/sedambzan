@@ -507,10 +507,13 @@ export function ownerReviewInline(id) {
   return sanitizeMarkup({
     inline_keyboard: [
       [
-        { text: '✅ تأیید', callback_data: 'approve:' + id, style: 'success' },
-        { text: '❌ رد', callback_data: 'reject_direct:' + id, style: 'danger' },
+        { text: 'تأیید', callback_data: 'approve:' + id, style: 'success' },
+        { text: 'رد', callback_data: 'reject_direct:' + id, style: 'danger' },
       ],
-      [{ text: '✏️ ویرایش و ارسال', callback_data: 'edit_msg:' + id, style: 'primary' }],
+      [
+        { text: 'ویرایش پیام', callback_data: 'edit_msg:' + id, style: 'primary' },
+        { text: 'بن کاربر', callback_data: 'ban_user:' + id, style: 'danger' },
+      ],
     ],
   });
 }
@@ -549,12 +552,16 @@ export function searchMsgActionsInline(id, status, channelKey, channelMsgId, use
 
 export function reviewInline(id, showNext, batchNumber) {
   // دکمه Batch بعدی اینجا نیست — فقط بعد از اتمام Batch با پیام جداگانه می‌آید
+  // چیدمان: بالا تأیید(سبز)/رد(قرمز) | پایین ویرایش(آبی)/بن(قرمز)
   const rows = [
     [
       { text: 'تأیید', callback_data: 'approve:' + id, style: 'success' },
       { text: 'رد', callback_data: 'reject_menu:' + id, style: 'danger' },
     ],
-    [{ text: '✏️ ویرایش و ارسال', callback_data: 'edit_msg:' + id, style: 'primary' }],
+    [
+      { text: 'ویرایش پیام', callback_data: 'edit_msg:' + id, style: 'primary' },
+      { text: 'بن کاربر', callback_data: 'ban_user:' + id, style: 'danger' },
+    ],
   ];
   return sanitizeMarkup({ inline_keyboard: rows });
 }

@@ -2207,6 +2207,153 @@ if (data === 'user_goto:send') {
       return;
     }
 
+
+    if (data.startsWith('ban_user:')) {
+      const id = Number(data.split(':')[1]);
+      if (!id) {
+        await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'شناسه نامعتبر', show_alert: true });
+        return;
+      }
+      let rows = [];
+      try {
+        rows = (await db.select().from(messages).where(eq(messages.id, id)).all()) || [];
+      } catch (e) {
+        await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'خطای دیتابیس', show_alert: true });
+        return;
+      }
+      const row = rows[0];
+      if (!row) {
+        await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'پیام پیدا نشد', show_alert: true });
+        return;
+      }
+      // دسترسی بررسی مثل رد/تأیید
+      try {
+        const acc = await checkReviewAccess(userId, row);
+        if (!acc.ok) {
+          await api.answerCallbackQuery({ callback_query_id: cq.id, text: acc.text || 'دسترسی ندارید', show_alert: true });
+          return;
+        }
+      } catch (_e) {
+        if (!isOwner(userId)) {
+          await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'دسترسی ندارید', show_alert: true });
+          return;
+        }
+      }
+      const targetUid = Number(row.userId ?? row.user_id);
+      if (!targetUid) {
+        await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'کاربر نامعتبر', show_alert: true });
+        return;
+      }
+      if (isOwner(targetUid)) {
+        await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'نمی‌توان مالک را بن کرد', show_alert: true });
+        return;
+      }
+      try {
+        await setBlocked(targetUid, true);
+      } catch (e) {
+        await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'بن ناموفق', show_alert: true });
+        return;
+      }
+      // پیام را رد کن تا از صف خارج شود (اگر هنوز pending)
+      try {
+        if (String(row.status) === 'pending') {
+          await decideMessage(userId, id, 'reject', 'بن کاربر توسط بررسی‌کننده');
+        }
+      } catch (_e) {}
+      try {
+        await api.editMessageReplyMarkup({
+          chat_id: cq.message.chat.id,
+          message_id: cq.message.message_id,
+          reply_markup: { inline_keyboard: [] },
+        });
+      } catch (_e) {}
+      await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'کاربر بن شد' });
+
+      let adminName = String(userId);
+      try {
+        const au = await getUser(userId);
+        if (au) {
+          adminName =
+            [au.firstName || au.first_name, au.lastName || au.last_name].filter(Boolean).join(' ') ||
+            adminName;
+          if (au.username) adminName += ' @' + String(au.username).replace(/^@/, '');
+        }
+      } catch (_e) {}
+      const ck = String(row.channelKey || row.channel_key || '');
+      const chTitle =
+        (DEFAULT_CHANNELS[ck] && DEFAULT_CHANNELS[ck].title) || ck || '—';
+      const notifyText =
+        'ادمین (' +
+        userId +
+        ' و ' +
+        adminName +
+        ') در حال بررسی پیام #' +
+        id +
+        ' از چنل (' +
+        chTitle +
+        ') کاربر فرستنده را از ربات بن کرد';
+      const banKb = sanitizeMarkup({
+        inline_keyboard: [
+          [{ text: 'مشاهده پیام', callback_data: 'view_ban_msg:' + id, style: 'success' }],
+        ],
+      });
+      for (const oid of OWNER_IDS || []) {
+        try {
+          await api.sendMessage({
+            chat_id: Number(oid),
+            text: notifyText,
+            reply_markup: banKb,
+          });
+        } catch (_e) {}
+      }
+      try {
+        await api.sendMessage({
+          chat_id: cq.message.chat.id,
+          text: '🚫 کاربر ' + targetUid + ' بن شد. مالک‌ها مطلع شدند.',
+        });
+      } catch (_e) {}
+      return;
+    }
+
+    if (data.startsWith('view_ban_msg:')) {
+      const id = Number(data.split(':')[1]);
+      if (!isOwner(userId)) {
+        await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'فقط مالک', show_alert: true });
+        return;
+      }
+      let rows = [];
+      try {
+        rows = (await db.select().from(messages).where(eq(messages.id, id)).all()) || [];
+      } catch (_e) {}
+      const row = rows[0];
+      if (!row) {
+        await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'پیام پیدا نشد', show_alert: true });
+        return;
+      }
+      await api.answerCallbackQuery({ callback_query_id: cq.id });
+      const ck = String(row.channelKey || row.channel_key || '');
+      const chTitle =
+        (DEFAULT_CHANNELS[ck] && DEFAULT_CHANNELS[ck].title) || ck || '—';
+      const body = String(row.content || '').slice(0, 3500);
+      const st = String(row.status || '');
+      const uid = Number(row.userId ?? row.user_id);
+      await api.sendMessage({
+        chat_id: cq.message.chat.id,
+        text:
+          '📝 پیام #' +
+          id +
+          '\nکانال: ' +
+          chTitle +
+          '\nکاربر: ' +
+          uid +
+          '\nوضعیت: ' +
+          st +
+          '\n━━━━━━━━━━━━\n' +
+          body,
+      });
+      return;
+    }
+
 if (data.startsWith('reject_menu:')) {
       const id = Number(data.split(':')[1]);
       const rows = await db.select().from(messages).where(eq(messages.id, id)).all();
@@ -4156,19 +4303,27 @@ if (data.startsWith('shift_cancel|') || data.startsWith('shift_cancel:')) {
         await api.answerCallbackQuery({ callback_query_id: cq.id });
         const report = await buildOwnerChannelDayReport(channelKey, dateStr);
         const text = await formatOwnerChannelDayReport(report);
+        const parts = Array.isArray(text) ? text : [text];
         const markup = subLeaderShiftDayNavInline(channelKey, dateStr, canNext);
         try {
           await api.editMessageText({
             chat_id: cq.message.chat.id,
             message_id: cq.message.message_id,
-            text: text.slice(0, 4000),
-            reply_markup: sanitizeMarkup(markup),
+            text: String(parts[0] || '').slice(0, 4000),
+            reply_markup: parts.length === 1 ? sanitizeMarkup(markup) : undefined,
           });
         } catch (_e) {
           await api.sendMessage({
             chat_id: cq.message.chat.id,
-            text: text.slice(0, 4000),
-            reply_markup: sanitizeMarkup(markup),
+            text: String(parts[0] || '').slice(0, 4000),
+            reply_markup: parts.length === 1 ? sanitizeMarkup(markup) : undefined,
+          });
+        }
+        for (let pi = 1; pi < parts.length; pi++) {
+          await api.sendMessage({
+            chat_id: cq.message.chat.id,
+            text: String(parts[pi] || '').slice(0, 4000),
+            reply_markup: pi === parts.length - 1 ? sanitizeMarkup(markup) : undefined,
           });
         }
       } catch (e) {
@@ -4345,19 +4500,27 @@ if (data.startsWith('shift_cancel|') || data.startsWith('shift_cancel:')) {
         await api.answerCallbackQuery({ callback_query_id: cq.id });
         const report = await buildOwnerChannelDayReport(channelKey, dateStr);
         const text = await formatOwnerChannelDayReport(report);
+        const parts = Array.isArray(text) ? text : [text];
         const markup = ownerShiftDayNavInline(channelKey, dateStr, canNext);
         try {
           await api.editMessageText({
             chat_id: cq.message.chat.id,
             message_id: cq.message.message_id,
-            text: text.slice(0, 4000),
-            reply_markup: sanitizeMarkup(markup),
+            text: String(parts[0] || '').slice(0, 4000),
+            reply_markup: parts.length === 1 ? sanitizeMarkup(markup) : undefined,
           });
         } catch (_e) {
           await api.sendMessage({
             chat_id: cq.message.chat.id,
-            text: text.slice(0, 4000),
-            reply_markup: sanitizeMarkup(markup),
+            text: String(parts[0] || '').slice(0, 4000),
+            reply_markup: parts.length === 1 ? sanitizeMarkup(markup) : undefined,
+          });
+        }
+        for (let pi = 1; pi < parts.length; pi++) {
+          await api.sendMessage({
+            chat_id: cq.message.chat.id,
+            text: String(parts[pi] || '').slice(0, 4000),
+            reply_markup: pi === parts.length - 1 ? sanitizeMarkup(markup) : undefined,
           });
         }
       } catch (e) {
