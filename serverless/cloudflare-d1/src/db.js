@@ -28,15 +28,9 @@ export function createDatabase(env) {
       return result.results ?? [];
     },
 
-    async first(sql, params = {}) {
-      // D1's first() accepts an optional column name, not bind parameters.
-      // Keep parameter binding consistent through all() for parameterized reads.
-      if (Array.isArray(params) && params.length) {
-        const rows = await statement(env.DB, sql, params).all();
-        return rows.results?.[0] ?? null;
-      }
-      const result = await statement(env.DB, sql, []).first();
-      return result ?? null;
+    async first(sql, params = []) {
+      const rows = await statement(env.DB, sql, params).all();
+      return rows.results?.[0] ?? null;
     },
 
     async run(sql, params = []) {
