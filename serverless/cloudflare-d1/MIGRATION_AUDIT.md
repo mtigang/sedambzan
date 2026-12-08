@@ -28,7 +28,7 @@ A first-pass scan counted at least 173 direct `db.*` references in the primary r
 
 This is a count of source references, not a verified count of unique SQL statements or runtime operations. Additional files and indirect database paths still require a complete scan.
 
-The six principal libraries alone contain 67 select, 14 insert, 18 update, and 15 delete builder calls, plus raw SQL fragments. Replacing only `dbutil.js` would leave substantial live database traffic on Telegram Serverless SQLite.
+The six principal libraries alone contain 67 select, 14 insert, 18 update, and 15 delete builder calls, plus raw SQL fragments. Replacing only `dbutil.js` would leave substantial live database traffic on Telegram Serverless SQLite. The current SDK documents raw `db.run/all/get/values` methods and a fluent builder, but does not document a query-compilation hook that can transparently redirect existing builder objects to an external database. A correct migration therefore requires a project-owned SQL/parameter adapter or explicit rewriting of each call site; a simple import swap is not compatible.
 
 ### Schema
 
@@ -38,7 +38,7 @@ The current migration declares the same 14 table names as `schema.js`. A manual 
 
 The prototype `lib/d1_client.js` currently reads the Worker bearer key from the existing Telegram Serverless `settings` table. **This is not accepted as a secure production secret path**: runtime modules that can read the settings table could also read that key. Do not configure or enable this prototype with a production key.
 
-The current bot has no Mini App flow. Telegram Serverless documents Mini App endpoints as the secret-bearing endpoint context, but those endpoints are invoked through the Mini App. The documented SDK also exposes outbound `fetch`, `kv`, and `cache`; a value stored in a bot-readable database/KV store is not a secret isolated from the bot modules. A supported, owner-authenticated secret-injection mechanism must be established before switching the bot to D1. No credential should be committed to this repository or pasted into chat.
+The current bot has no Mini App flow. Telegram Serverless documents Mini App endpoints as a place for calls to outside services with secrets, but endpoints are invoked through the Mini App and are not a general secret-injection API for bot handlers. The December 8, 2026 SDK documentation now exposes `fetch`, `kv`, and `cache`. `kv` is persistent and shared across modules; it is useful for configuration but is not an isolated secret vault. A value stored in bot-readable SQLite or shared KV must not be described as confidential from all bot modules. A supported, owner-authenticated secret-injection mechanism must be established before switching the bot to D1. No credential should be committed to this repository or pasted into chat.
 
 ### Tests and data transfer
 
