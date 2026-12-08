@@ -1,0 +1,33 @@
+name: Cloudflare bot validation
+
+on:
+  pull_request:
+    paths:
+      - "serverless/cloudflare-bot/**"
+      - "serverless/tgcloud/**"
+      - ".github/workflows/cloudflare-bot-validation.yml"
+  push:
+    branches:
+      - feature/cloudflare-worker-runtime
+    paths:
+      - "serverless/cloudflare-bot/**"
+      - "serverless/tgcloud/**"
+      - ".github/workflows/cloudflare-bot-validation.yml"
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install
+        working-directory: serverless/cloudflare-bot
+      - run: npm run sync-source
+        working-directory: serverless/cloudflare-bot
+      - run: git diff --exit-code -- serverless/cloudflare-bot/src/handlers serverless/cloudflare-bot/src/lib
+      - run: npm test
+        working-directory: serverless/cloudflare-bot
+      - run: npm run check
+        working-directory: serverless/cloudflare-bot
