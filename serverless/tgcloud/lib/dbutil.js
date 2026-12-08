@@ -1206,43 +1206,17 @@ export async function completeFbGateFeedback(userId, content) {
   if (text.length < 15) {
     return { ok: false, error: 'حداقل ۱۵ نویسه بنویسید.' };
   }
-  // اگر قبلاً انجام داده
   if (await isFbGateDone(uid)) {
     return { ok: true, already: true };
   }
   const camp = await getFbGateCampaign();
-  if (!camp.active || camp.filled >= camp.target) {
-    // کمپین تمام شده؛ باز هم نظر را می‌پذیریم ولی شمارنده را رد نمی‌کنیم
-  }
 
+  let dbSaved = false;
   try {
     await db.insert(feedback).values({ userId: uid, content: text, status: 'open' }).run();
+    dbSaved = true;
   } catch (e) {
     console.error('completeFbGateFeedback insert', e);
-    // اگر insert شکست خورد، باز هم تلاش برای اعلان مستقیم — ولی به کاربر خطا نده مگر هر دو fail
-    try {
-      await api.sendMessage({
-        chat_id: FB_GATE_NOTIFY_ID,
-        text:
-          '📝 نظر کمپین (بدون ذخیره DB)
-' +
-          '👤 ' +
-          uid +
-          '
-
-' +
-          text.slice(0, 3500),
-      });
-      await markFbGateDone(uid);
-      return { ok: true, filled: null, finished: false, notified: true, dbSaved: false };
-    } catch (e2) {
-      console.error('completeFbGateFeedback fallback notify', e2);
-      return {
-        ok: false,
-        error: 'ثبت نظر ناموفق بود. دوباره تلاش کنید.',
-        detail: String((e && (e.message || e.description)) || e).slice(0, 120),
-      };
-    }
   }
 
   await markFbGateDone(uid);
@@ -1258,7 +1232,6 @@ export async function completeFbGateFeedback(userId, content) {
         filled: filled,
         oneShot: true,
       };
-      // یک‌بارمصرف: وقتی پر شد دیگر active نمی‌شود
       if (filled >= camp.target) {
         next.active = false;
         finished = true;
@@ -1269,7 +1242,6 @@ export async function completeFbGateFeedback(userId, content) {
     console.error('completeFbGateFeedback counter', e);
   }
 
-  // اطلاع مستقیم به مالک مشخص + بقیه OWNER در صورت خطا
   let notified = false;
   let notifyErr = null;
   let uname = String(uid);
@@ -1318,7 +1290,22 @@ export async function completeFbGateFeedback(userId, content) {
     }
   }
 
-  return { ok: true, filled: filled, finished: finished, notified: notified, notifyErr: notifyErr };
+  if (!dbSaved && !notified) {
+    return {
+      ok: false,
+      error: 'ثبت نظر ناموفق بود. دوباره تلاش کنید.',
+      notifyErr: notifyErr,
+    };
+  }
+
+  return {
+    ok: true,
+    filled: filled,
+    finished: finished,
+    notified: notified,
+    notifyErr: notifyErr,
+    dbSaved: dbSaved,
+  };
 }
 
 // ——— عضویت اجباری ———
