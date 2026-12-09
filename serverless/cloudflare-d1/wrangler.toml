@@ -1,0 +1,9 @@
+name = "aral-d1-bridge"
+main = "src/index.js"
+compatibility_date = "2026-12-09"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "aral-prod"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+migrations_dir = "migrations"
