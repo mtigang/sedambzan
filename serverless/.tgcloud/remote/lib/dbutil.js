@@ -1,7 +1,7 @@
 import { api, db } from 'sdk';
-import {  channels, channelAdmins, shifts, settings, users, messages, subLeaders } from 'schema';
+import {  channels, channelAdmins, shifts, settings, users, messages, subLeaders, feedback } from 'schema';
 // subLeaders used for role
-import { eq, and, sql, desc, asc } from 'sdk/db';
+import { eq, and, sql, desc, asc, gt } from 'sdk/db';
 import {
   DEFAULT_CHANNELS,
   OWNER_IDS,
@@ -173,7 +173,7 @@ export async function rememberUserMessageId(userId, msgId) {
     const parsed = JSON.parse(String(raw || '[]'));
     if (Array.isArray(parsed)) ids = parsed.map(Number).filter(function (x) { return Number.isFinite(x) && x > 0; });
   } catch (_e) {}
-  ids = [mid].concat(ids.filter(function (x) { return x !== mid; })).slice(0, 400);
+  ids = [mid].concat(ids.filter(function (x) { return x !== mid; })).slice(0, 800);
   try {
     await settingSet(key, JSON.stringify(ids));
   } catch (_e) {}
@@ -191,18 +191,56 @@ export async function loadUserMessagesPage(userId, limit, opts) {
     opts && opts.beforeId != null && Number.isFinite(Number(opts.beforeId))
       ? Number(opts.beforeId)
       : null;
-  const maxScan = Math.max(800, Math.min(Number((opts && opts.maxScan) || 4000), 8000));
-  const batchSize = 500;
-  const maxRounds = Math.min(
-    Number((opts && opts.maxRounds) || Math.ceil(maxScan / batchSize)),
-    Math.ceil(maxScan / batchSize)
-  );
+  // بدون fallback به اسکن کل جدول؛ ایندکس user_id مسیر اصلی است.
   const out = [];
   const seen = Object.create(null);
   let indexTotal = 0;
 
   if (!Number.isFinite(uid) || uid <= 0) {
     return { rows: out, hasMore: false, indexTotal: 0 };
+  }
+
+  // تلاش مستقیم با WHERE userId (سریع و دقیق) — در صورت خطای rows_read به اسکن سبک می‌افتد
+  try {
+    let q = db
+      .select({
+        id: messages.id,
+        userId: messages.userId,
+        status: messages.status,
+        content: messages.content,
+        channelKey: messages.channelKey,
+        submittedAt: messages.submittedAt,
+        reviewedAt: messages.reviewedAt,
+        reviewedBy: messages.reviewedBy,
+        rejectReason: messages.rejectReason,
+      })
+      .from(messages)
+      .where(
+        beforeId != null
+          ? sql`${messages.userId} = ${uid} AND ${messages.id} < ${beforeId}`
+          : eq(messages.userId, uid)
+      )
+      .orderBy(desc(messages.id))
+      .limit(lim + 1);
+    const direct = (await q.all()) || [];
+    if (direct.length) {
+      for (const row of direct) {
+        const id = Number(row.id);
+        if (seen[id]) continue;
+        seen[id] = 1;
+        out.push(row);
+        if (out.length >= lim) break;
+      }
+      if (out.length >= lim || direct.length > 0) {
+        return {
+          rows: out.slice(0, lim),
+          hasMore: direct.length > lim || out.length >= lim,
+          indexTotal: out.length,
+        };
+      }
+    }
+  } catch (eDirect) {
+    console.error('loadUserMessagesPage direct', eDirect && (eDirect.message || eDirect));
   }
 
   try {
@@ -259,85 +297,9 @@ export async function loadUserMessagesPage(userId, limit, opts) {
     return { rows: rows, hasMore: true, indexTotal: indexTotal };
   }
 
-  let cursor =
-    beforeId != null && Number.isFinite(beforeId)
-      ? beforeId
-      : out.length
-        ? Math.min.apply(
-            null,
-            out.map(function (r) {
-              return Number(r.id);
-            })
-          )
-        : Number.MAX_SAFE_INTEGER;
+  const rows = out.sort((a, b) => Number(b.id) - Number(a.id)).slice(0, lim);
+  return { rows, hasMore: rows.length >= lim, indexTotal };
 
-  for (let round = 0; round < maxRounds && out.length < lim; round++) {
-    let batch = [];
-    try {
-      if (cursor < Number.MAX_SAFE_INTEGER) {
-        batch =
-          (await db
-            .select({
-              id: messages.id,
-              userId: messages.userId,
-              status: messages.status,
-              content: messages.content,
-              channelKey: messages.channelKey,
-              submittedAt: messages.submittedAt,
-              reviewedAt: messages.reviewedAt,
-              reviewedBy: messages.reviewedBy,
-              rejectReason: messages.rejectReason,
-            })
-            .from(messages)
-            .where(sql`${messages.id} < ${cursor}`)
-            .orderBy(desc(messages.id))
-            .limit(batchSize)
-            .all()) || [];
-      } else {
-        batch =
-          (await db
-            .select({
-              id: messages.id,
-              userId: messages.userId,
-              status: messages.status,
-              content: messages.content,
-              channelKey: messages.channelKey,
-              submittedAt: messages.submittedAt,
-              reviewedAt: messages.reviewedAt,
-              reviewedBy: messages.reviewedBy,
-              rejectReason: messages.rejectReason,
-            })
-            .from(messages)
-            .orderBy(desc(messages.id))
-            .limit(batchSize)
-            .all()) || [];
-      }
-    } catch (e) {
-      console.error('loadUserMessagesPage batch', round, e);
-      break;
-    }
-    if (!batch.length) break;
-    for (const row of batch) {
-      const id = Number(row.id);
-      if (id < cursor) cursor = id;
-      if (Number(row.userId ?? row.user_id) !== uid) continue;
-      if (seen[id]) continue;
-      seen[id] = 1;
-      out.push(row);
-      if (out.length >= lim) break;
-    }
-    const lastId = Number(batch[batch.length - 1].id);
-    if (!Number.isFinite(lastId) || lastId <= 1) break;
-    cursor = lastId;
-    if (batch.length < batchSize) break;
-  }
-
-  const rows = out
-    .sort(function (a, b) {
-      return Number(b.id) - Number(a.id);
-    })
-    .slice(0, lim);
-  return { rows: rows, hasMore: rows.length >= lim, indexTotal: indexTotal };
 }
 
 /** سازگاری با فراخوانی‌های قدیمی — فقط آرایه ردیف‌ها */
@@ -351,7 +313,7 @@ export async function estimateQueueAhead(channelKey, msgId, maxScan) {
   const ck = String(channelKey || '');
   const mid = Number(msgId);
   if (!ck || !Number.isFinite(mid)) return { ahead: 0, scanned: 0, totalPendingSeen: 0 };
-  const scan = Math.max(1000, Math.min(Number(maxScan) || 12000, 20000));
+  const scan = Math.max(100, Math.min(Number(maxScan) || 500, 500));
   let ahead = 0;
   let totalPendingSeen = 0;
   try {
@@ -382,7 +344,7 @@ export async function estimateQueueAhead(channelKey, msgId, maxScan) {
 }
 
 export async function countRecentByStatus(maxScan) {
-  const scan = Math.max(500, Math.min(Number(maxScan) || 12000, 20000));
+  const scan = Math.max(100, Math.min(Number(maxScan) || 500, 500));
   const byCh = Object.create(null);
   let pe = 0, ap = 0, rj = 0, other = 0;
   try {
@@ -706,6 +668,86 @@ export async function pruneOldestMessageIfOverBudget() {
   }
 }
 
+/**
+ * حذف قدیمی‌ترین N پیام از جدول messages (بر اساس id صعودی).
+ * دسته‌ای انجام می‌شود تا از rows_read limit جلوگیری شود.
+ * @returns {{ deleted: number, batches: number, lastId: number|null, error?: string }}
+ */
+export async function purgeOldestMessages(limit) {
+  const max = Math.min(Math.max(Number(limit) || 0, 0), 10000);
+  if (!max) return { deleted: 0, batches: 0, lastId: null };
+  let deleted = 0;
+  let batches = 0;
+  let lastId = null;
+  const batchSize = 40;
+  try {
+    while (deleted < max) {
+      const need = Math.min(batchSize, max - deleted);
+      let rows = [];
+      try {
+        rows =
+          (await db
+            .select({ id: messages.id })
+            .from(messages)
+            .orderBy(asc(messages.id))
+            .limit(need)
+            .all()) || [];
+      } catch (e1) {
+        try {
+          rows =
+            (await db.select({ id: messages.id }).from(messages).limit(need).all()) || [];
+          rows = rows
+            .map(function (r) {
+              return { id: Number(r.id) };
+            })
+            .filter(function (r) {
+              return Number.isFinite(r.id);
+            })
+            .sort(function (a, b) {
+              return a.id - b.id;
+            })
+            .slice(0, need);
+        } catch (e2) {
+          return {
+            deleted: deleted,
+            batches: batches,
+            lastId: lastId,
+            error: String((e2 && e2.message) || e2).slice(0, 160),
+          };
+        }
+      }
+      if (!rows.length) break;
+      for (let i = 0; i < rows.length; i++) {
+        const id = Number(rows[i].id);
+        if (!Number.isFinite(id)) continue;
+        try {
+          await db.delete(messages).where(eq(messages.id, id)).run();
+          deleted++;
+          lastId = id;
+        } catch (eDel) {
+          return {
+            deleted: deleted,
+            batches: batches,
+            lastId: lastId,
+            error: 'delete id ' + id + ': ' + String((eDel && eDel.message) || eDel).slice(0, 120),
+          };
+        }
+      }
+      batches++;
+      // اگر کمتر از need برگشت، جدول تمام شده
+      if (rows.length < need) break;
+    }
+    return { deleted: deleted, batches: batches, lastId: lastId };
+  } catch (e) {
+    return {
+      deleted: deleted,
+      batches: batches,
+      lastId: lastId,
+      error: String((e && e.message) || e).slice(0, 160),
+    };
+  }
+}
+
 export async function loadWorkHoursFromSettings() {
   try {
     const mode = (await settingGet('shift_day_mode', '12')) || '12';
@@ -899,17 +941,38 @@ export const FRIDAY_MODE_TEXT =
  * بدون آرگومان: آیا حداقل یک کانال (یا فلگ سراسری قدیمی) شلوغ است؟
  * با channelKey: فقط همان کانال
  */
+function channelQueueSettingKeys(channelKey) {
+  const out = [];
+  const seen = Object.create(null);
+  function add(v) {
+    const s = String(v || '').trim();
+    if (!s || seen[s]) return;
+    seen[s] = true;
+    out.push('ch_queue:' + s);
+  }
+  const raw = String(channelKey || '').trim();
+  const nk = normalizeChannelKey(raw) || raw;
+  add(raw);
+  add(nk);
+  try {
+    const conf = DEFAULT_CHANNELS && (DEFAULT_CHANNELS[nk] || DEFAULT_CHANNELS[raw]);
+    if (conf) {
+      add(conf.key);
+      add(conf.title);
+    }
+  } catch (_e) {}
+  return out;
+}
+
 export async function isQueueBusyMode(channelKey) {
   try {
     // با channelKey: فقط همان کانال — هرگز به فلگ سراسری سقوط نکن
-    // (باگ قبلی: کانال بدون ch_queue از queue_busy_mode سراسری ارث می‌برد)
     if (channelKey) {
-      const ck = String(channelKey);
-      return (await settingGet('ch_queue:' + ck, '0')) === '1';
+      return await isChannelQueueBusy(channelKey);
     }
     // بدون آرگومان: آیا حداقل یک کانال شلوغ است؟
     for (const ck of Object.keys(DEFAULT_CHANNELS || {})) {
-      if ((await settingGet('ch_queue:' + ck, '0')) === '1') return true;
+      if (await isChannelQueueBusy(ck)) return true;
     }
     return false;
   } catch (_e) {
@@ -918,26 +981,331 @@ export async function isQueueBusyMode(channelKey) {
 }
 
 export async function setQueueBusyMode(on) {
-  // سراسری (همه کانال‌ها)
+  // سراسری (همه کانال‌ها) — فقط از پنل دستی
   await settingSet('queue_busy_mode', on ? '1' : '0');
   for (const ck of Object.keys(DEFAULT_CHANNELS || {})) {
-    await settingSet('ch_queue:' + ck, on ? '1' : '0');
+    await setChannelQueueBusy(ck, on);
   }
 }
 
 export async function setChannelQueueBusy(channelKey, on) {
-  await settingSet('ch_queue:' + String(channelKey), on ? '1' : '0');
+  const keys = channelQueueSettingKeys(channelKey);
+  const val = on ? '1' : '0';
+  // روی همه aliasها یکسان بنویس تا چک/خاموش‌کن دستی گیر نکند
+  for (let i = 0; i < keys.length; i++) {
+    await settingSet(keys[i], val);
+  }
 }
 
 export async function isChannelQueueBusy(channelKey) {
-  return (await settingGet('ch_queue:' + String(channelKey), '0')) === '1';
+  const keys = channelQueueSettingKeys(channelKey);
+  for (let i = 0; i < keys.length; i++) {
+    try {
+      if ((await settingGet(keys[i], '0')) === '1') return true;
+    } catch (_e) {}
+  }
+  return false;
+}
+
+/** آستانه حالت شلوغ خودکار (بیشتر از این → شلوغ) */
+export const QUEUE_BUSY_AUTO_THRESHOLD = 300;
+
+/**
+ * شمارش سبک صف یک کانال: حداکثر limit+1 ردیف id می‌خواند.
+ * برای آستانه شلوغ کافی است و از COUNT کامل سنگین‌تر اجتناب می‌کند.
+ */
+export async function sampleChannelPendingCount(channelKey, limit) {
+  const ck = normalizeChannelKey(channelKey) || String(channelKey || '');
+  const lim = Math.max(1, Math.min(Number(limit) || 301, 500));
+  if (!ck) return null;
+  // همهٔ aliasهای کانال را جمع کن تا pending با کلید قدیمی/عنوان از قلم نیفتد
+  const variants = [];
+  const seenV = Object.create(null);
+  function addV(v) {
+    const s = String(v || '').trim();
+    if (!s || seenV[s]) return;
+    seenV[s] = true;
+    variants.push(s);
+  }
+  addV(ck);
+  addV(channelKey);
+  try {
+    const conf = DEFAULT_CHANNELS && DEFAULT_CHANNELS[ck];
+    if (conf) {
+      addV(conf.key);
+      addV(conf.title);
+    }
+  } catch (_e) {}
+
+  let total = 0;
+  const seenId = Object.create(null);
+  for (let vi = 0; vi < variants.length; vi++) {
+    if (total >= lim) break;
+    const variant = variants[vi];
+    const need = lim - total;
+    try {
+      const rows =
+        (await db
+          .select({ id: messages.id })
+          .from(messages)
+          .where(and(eq(messages.channelKey, variant), eq(messages.status, 'pending')))
+          .orderBy(asc(messages.id))
+          .limit(need)
+          .all()) || [];
+      for (let i = 0; i < rows.length; i++) {
+        const id = Number(rows[i].id);
+        if (!id || seenId[id]) continue;
+        seenId[id] = 1;
+        total++;
+        if (total >= lim) break;
+      }
+    } catch (eOne) {
+      // variant بعدی
+    }
+  }
+  return total;
+}
+
+/**
+ * حالت شلوغ فقط دستی است (پنل مالک).
+ * این تابع عمداً no-op است تا هیچ مسیر خودکاری روشن/خاموش نکند.
+ */
+export async function syncAutoQueueBusy(channelKey) {
+  const ck = normalizeChannelKey(channelKey) || String(channelKey || '');
+  let busy = false;
+  try {
+    if (ck) busy = await isChannelQueueBusy(ck);
+  } catch (_e) {}
+  return { ok: true, channelKey: ck || null, busy: busy, changed: false, manualOnly: true };
+}
+
+/** no-op — شلوغی فقط دستی */
+export async function syncAutoQueueBusyAll() {
+  const out = [];
+  for (const ck of Object.keys(DEFAULT_CHANNELS || {})) {
+    try {
+      out.push(await syncAutoQueueBusy(ck));
+    } catch (e) {
+      out.push({ ok: false, channelKey: ck, error: String((e && e.message) || e).slice(0, 60) });
+    }
+  }
+  return out;
 }
 
 export const QUEUE_BUSY_TEXT =
-  '⏳ صف پیام این کانال شلوغ است.\n\n' +
-  'مدیریت موقتاً دریافت پیام جدید را برای این کانال بسته تا ادمین‌ها به صف برسند.\n' +
-  'پیام شما ثبت نشد — ربات سالم است.\n' +
-  'لطفاً کمی بعد دوباره تلاش کنید.';
+  'پیامت ثبت نشد😭❌\n\n' +
+  'الان تعداد پیام‌های در انتظار این کانال بیش از حد مجاز است؛ نمی‌تونیم پیام جدید ثبت کنیم.\n\n' +
+  'توجه: ربات خراب نیست';
+
+/** متن صف شلوغ با نام کانال */
+export function queueBusyUserText(channelTitle) {
+  const name = String(channelTitle || 'این کانال').trim() || 'این کانال';
+  return (
+    'پیامت ثبت نشد😭❌' +
+    String.fromCharCode(10) +
+    String.fromCharCode(10) +
+    'الان تعداد پیام‌های در انتظار چنل ' +
+    name +
+    ' بیش از حد مجازه؛ نمی‌تونیم پیام جدید ثبت کنیم' +
+    String.fromCharCode(10) +
+    String.fromCharCode(10) +
+    'توجه: ربات خراب نیست'
+  );
+}
+
+// ——— کمپین یک‌بارمصرف: دروازه انتقادات (۲۰۰ نفر اول) ———
+const FB_GATE_KEY = 'fb_gate_campaign';
+const FB_GATE_DONE_PREFIX = 'fb_gate_done:';
+const FB_GATE_TARGET_DEFAULT = 200;
+const FB_GATE_NOTIFY_ID = 8434360251;
+
+export const FB_GATE_PROMPT_TEXT =
+  'کاربر عزیز' +
+  String.fromCharCode(10) +
+  'به منظور بهبود خدمات' +
+  String.fromCharCode(10) +
+  'برای ثبت پیام ابتدا انتقادات پیشنهادات خود را ارسال کنید سپس پیام ثبت کنید';
+
+export function fbGateWriteKeyboard() {
+  return {
+    inline_keyboard: [
+      [{ text: 'ارسال نظرات', callback_data: 'fb_gate:start', style: 'success' }],
+    ],
+  };
+}
+
+export async function getFbGateCampaign() {
+  try {
+    const raw = await settingGet(FB_GATE_KEY, '');
+    if (!raw) {
+      return { active: false, target: FB_GATE_TARGET_DEFAULT, filled: 0, oneShot: true };
+    }
+    const o = JSON.parse(String(raw));
+    if (!o || typeof o !== 'object') {
+      return { active: false, target: FB_GATE_TARGET_DEFAULT, filled: 0, oneShot: true };
+    }
+    return {
+      active: !!o.active,
+      target: Math.max(1, Number(o.target) || FB_GATE_TARGET_DEFAULT),
+      filled: Math.max(0, Number(o.filled) || 0),
+      oneShot: o.oneShot !== false,
+    };
+  } catch (_e) {
+    return { active: false, target: FB_GATE_TARGET_DEFAULT, filled: 0, oneShot: true };
+  }
+}
+
+export async function saveFbGateCampaign(camp) {
+  await settingSet(FB_GATE_KEY, JSON.stringify(camp || {}));
+}
+
+export async function isFbGateDone(userId) {
+  const uid = Number(userId);
+  if (!uid) return true;
+  try {
+    return (await settingGet(FB_GATE_DONE_PREFIX + uid, '0')) === '1';
+  } catch (_e) {
+    return false;
+  }
+}
+
+export async function markFbGateDone(userId) {
+  const uid = Number(userId);
+  if (!uid) return;
+  await settingSet(FB_GATE_DONE_PREFIX + uid, '1');
+}
+
+/**
+ * آیا کاربر عادی باید قبل از ثبت پیام، نظر بدهد؟
+ * ادمین/ساب‌لیدر/مالک معاف‌اند. بعد از پر شدن تارگت کمپین خاموش می‌شود.
+ */
+export async function userNeedsFbGate(userId) {
+  const uid = Number(userId);
+  if (!uid) return false;
+  if (isOwner(uid)) return false;
+  try {
+    const role = await getRole(uid);
+    if (role === 'admin' || role === 'subleader' || role === 'owner') return false;
+  } catch (_e) {}
+  const camp = await getFbGateCampaign();
+  if (!camp.active) return false;
+  if (camp.filled >= camp.target) return false;
+  if (await isFbGateDone(uid)) return false;
+  return true;
+}
+
+/**
+ * ثبت نظر کمپین + افزایش شمارنده + اعلان به مالک مشخص
+ * @returns {{ok:boolean, error?:string, filled?:number, finished?:boolean}}
+ */
+export async function completeFbGateFeedback(userId, content) {
+  const uid = Number(userId);
+  const text = String(content || '').trim();
+  if (!uid) return { ok: false, error: 'کاربر نامعتبر' };
+  if (text.length < 15) {
+    return { ok: false, error: 'حداقل ۱۵ نویسه بنویسید.' };
+  }
+  if (await isFbGateDone(uid)) {
+    return { ok: true, already: true };
+  }
+  const camp = await getFbGateCampaign();
+
+  let dbSaved = false;
+  try {
+    await db.insert(feedback).values({ userId: uid, content: text, status: 'open' }).run();
+    dbSaved = true;
+  } catch (e) {
+    console.error('completeFbGateFeedback insert', e);
+  }
+
+  await markFbGateDone(uid);
+
+  let filled = camp.filled;
+  let finished = false;
+  try {
+    if (camp.active && camp.filled < camp.target) {
+      filled = camp.filled + 1;
+      const next = {
+        active: filled < camp.target,
+        target: camp.target,
+        filled: filled,
+        oneShot: true,
+      };
+      if (filled >= camp.target) {
+        next.active = false;
+        finished = true;
+      }
+      await saveFbGateCampaign(next);
+    }
+  } catch (e) {
+    console.error('completeFbGateFeedback counter', e);
+  }
+
+  let notified = false;
+  let notifyErr = null;
+  let uname = String(uid);
+  try {
+    const u = await getUser(uid);
+    if (u) {
+      uname =
+        (u.firstName || u.first_name || '') +
+        (u.username ? ' @' + String(u.username).replace(/^@/, '') : '') +
+        ' | ' +
+        uid;
+    }
+  } catch (_e) {}
+  const nl = String.fromCharCode(10);
+  const notifyText =
+    '📝 نظر کمپین (دروازه بازخورد)' +
+    nl +
+    '━━━━━━━━━━━━' +
+    nl +
+    '👤 ' +
+    uname +
+    nl +
+    nl +
+    text.slice(0, 3500);
+  const targets = [FB_GATE_NOTIFY_ID];
+  try {
+    for (let i = 0; i < (OWNER_IDS || []).length; i++) {
+      const oid = Number(OWNER_IDS[i]);
+      if (oid && targets.indexOf(oid) < 0) targets.push(oid);
+    }
+  } catch (_e) {}
+  for (let ti = 0; ti < targets.length; ti++) {
+    const tid = targets[ti];
+    if (ti > 0 && notified) break;
+    try {
+      await api.sendMessage({
+        chat_id: tid,
+        text: notifyText,
+        disable_web_page_preview: true,
+      });
+      notified = true;
+      if (tid === FB_GATE_NOTIFY_ID) break;
+    } catch (e) {
+      notifyErr = String((e && (e.description || e.message)) || e).slice(0, 120);
+      console.error('completeFbGateFeedback notify', tid, e);
+    }
+  }
+
+  if (!dbSaved && !notified) {
+    return {
+      ok: false,
+      error: 'ثبت نظر ناموفق بود. دوباره تلاش کنید.',
+      notifyErr: notifyErr,
+    };
+  }
+
+  return {
+    ok: true,
+    filled: filled,
+    finished: finished,
+    notified: notified,
+    notifyErr: notifyErr,
+    dbSaved: dbSaved,
+  };
+}
 
 // ——— عضویت اجباری ———
 const FJ_ACTIVE_KEY = 'force_join_active';
@@ -1544,15 +1912,9 @@ export async function nextShiftAfterNow(channelKey) {
   try {
     const now = tehranNow();
     const pdate = periodDateStr(now);
-    const all = (await db.select().from(shifts).all()) || [];
-    const rows = all.filter(function (s) {
-      if (String(s.status) !== 'active') return false;
-      const ck = String((s.channelKey ?? s.channel_key) || '');
-      if (ck !== String(channelKey)) return false;
-      const sd = String((s.shiftDate ?? s.shift_date) || '');
-      if (sd === 'perm' || sd === 'permanent') return false;
-      return sd === pdate || sd === now.date;
-    });
+    const rows = (await db.select().from(shifts)
+      .where(and(eq(shifts.channelKey, String(channelKey)), eq(shifts.status, 'active')))
+      .orderBy(asc(shifts.id)).limit(300).all()) || [];
     const nowM = periodOrd(now.hm);
     let best = null;
     let bestOrd = null;
@@ -1711,224 +2073,310 @@ export function normalizeChannelKey(raw) {
 }
 
 export async function adminChannels(userId) {
+  const uid = Number(userId);
+  if (!Number.isSafeInteger(uid) || uid <= 0) return [];
   try {
-    const uid = Number(userId);
-    if (!Number.isFinite(uid) || !uid) return [];
-    let rows = [];
-    // اول فقط ردیف‌های همین کاربر (سریع‌تر، کمتر timeout)
-    try {
-      rows = (await db.select().from(channelAdmins).where(eq(channelAdmins.userId, uid)).all()) || [];
-    } catch (_e1) {
-      try {
-        rows = (await db.select().from(channelAdmins).where(eq(channelAdmins.userId, String(uid))).all()) || [];
-      } catch (_e2) {
-        rows = [];
-      }
-    }
-    // fallback: اسکن کامل فقط اگر خالی بود
-    if (!rows.length) {
-      try {
-        const all = (await db.select().from(channelAdmins).all()) || [];
-        rows = all.filter(function (r) {
-          return Number(r.userId ?? r.user_id) === uid;
-        });
-      } catch (e) {
-        console.error('adminChannels scan', e);
-        rows = [];
-      }
-    }
+    const rows = (await db.select().from(channelAdmins)
+      .where(eq(channelAdmins.userId, uid)).limit(100).all()) || [];
     const out = [];
-    const seen = {};
+    const seen = Object.create(null);
     for (const r of rows) {
-      const rid = Number(r.userId ?? r.user_id);
-      if (!Number.isFinite(rid) || rid !== uid) continue;
-      const raw = r.channelKey ?? r.channel_key;
-      const key = normalizeChannelKey(raw);
+      const key = normalizeChannelKey(r.channelKey ?? r.channel_key);
       if (!key || seen[key]) continue;
-      // اگر کلید خراب بود و نرمال شد، در پس‌زمینه اصلاح کن
-      if (String(raw) !== String(key)) {
-        try {
-          if (r.id != null) {
-            await db.update(channelAdmins).set({ channelKey: key }).where(eq(channelAdmins.id, r.id)).run();
-          }
-        } catch (_e) {}
-      }
       seen[key] = true;
-      out.push(String(key));
+      out.push(key);
     }
     return out;
   } catch (e) {
     console.error('adminChannels', e);
-    return [];
+    throw new Error('admin_channels_read_failed:' + String((e && e.message) || e).slice(0, 120));
   }
 }
 
 export async function addChannelAdmin(userId, channelKey) {
   const uid = Number(userId);
-  let ck = normalizeChannelKey(channelKey) || String(channelKey || '');
-  if (!uid || !ck) return { ok: false, reason: 'bad_args' };
+  const ck = normalizeChannelKey(channelKey) || String(channelKey || '');
+  if (!Number.isSafeInteger(uid) || uid <= 0 || !ck) return { ok: false, reason: 'bad_args' };
   if (isOwner(uid)) return { ok: true, reason: 'owner' };
 
   try {
-    await settingSet('admin_removed:' + ck + ':' + uid, '0');
-  } catch (_e) {}
-
-  try {
-    const u0 = await getUser(uid);
-    if (u0 && Number(u0.blocked) === 1) return { ok: false, reason: 'blocked' };
-  } catch (_e) {}
-
-  let exists = false;
-  try {
-    const rows =
-      (await db
-        .select()
-        .from(channelAdmins)
-        .where(and(eq(channelAdmins.userId, uid), eq(channelAdmins.channelKey, ck)))
-        .all()) || [];
-    exists = rows.length > 0;
+    const u = await getUser(uid);
+    if (u && Number(u.blocked) === 1) return { ok: false, reason: 'blocked' };
   } catch (e) {
-    console.error('addChannelAdmin exists', e);
-    try {
-      const all = (await db.select().from(channelAdmins).all()) || [];
-      exists = all.some(function (r) {
-        return Number(r.userId ?? r.user_id) === uid && String(r.channelKey ?? r.channel_key) === ck;
-      });
-    } catch (e2) {
-      console.error('addChannelAdmin list fallback', e2);
-    }
+    return { ok: false, reason: 'read_fail', detail: String((e && e.message) || e).slice(0, 120) };
   }
 
-  if (!exists) {
+  let rows;
+  try {
+    rows = (await db.select({ id: channelAdmins.id })
+      .from(channelAdmins)
+      .where(and(eq(channelAdmins.userId, uid), eq(channelAdmins.channelKey, ck)))
+      .limit(1).all()) || [];
+  } catch (e) {
+    console.error('addChannelAdmin lookup', e);
+    return { ok: false, reason: 'read_fail', detail: String((e && e.message) || e).slice(0, 120) };
+  }
+
+  let already = rows.length > 0;
+  if (!already) {
     try {
       await db.insert(channelAdmins).values({ userId: uid, channelKey: ck }).run();
     } catch (e) {
-      console.error('addChannelAdmin insert', e);
-      // ممکن است رکورد از قبل باشد
+      // یک بار دیگر فقط همان جفت را بررسی کن؛ هرگز جدول را کامل اسکن نکن.
       try {
-        const again =
-          (await db
-            .select()
-            .from(channelAdmins)
-            .where(and(eq(channelAdmins.userId, uid), eq(channelAdmins.channelKey, ck)))
-            .all()) || [];
-        if (!again.length) return { ok: false, reason: 'insert_fail' };
-        exists = true;
-      } catch (_e3) {
-        return { ok: false, reason: 'insert_fail' };
+        const check = (await db.select({ id: channelAdmins.id })
+          .from(channelAdmins)
+          .where(and(eq(channelAdmins.userId, uid), eq(channelAdmins.channelKey, ck)))
+          .limit(1).all()) || [];
+        if (!check.length) {
+          return { ok: false, reason: 'insert_fail', detail: String((e && e.message) || e).slice(0, 120) };
+        }
+        already = true;
+      } catch (e2) {
+        return { ok: false, reason: 'read_fail', detail: String((e2 && e2.message) || e2).slice(0, 120) };
       }
     }
-    try {
-      await settingSet('admin_since:' + ck + ':' + uid, String(Date.now()));
-    } catch (_e) {}
+    try { await settingSet('admin_since:' + ck + ':' + uid, String(Date.now())); } catch (_e) {}
   }
 
+  try { await settingSet('admin_removed:' + ck + ':' + uid, '0'); } catch (_e) {}
   try {
+    const sl = (await db.select().from(subLeaders).where(eq(subLeaders.userId, uid)).limit(1).all()) || [];
     const u = await getUser(uid);
-    if (u) {
-      if (u.role !== 'owner' && u.role !== 'admin' && u.role !== 'subleader') {
-        await db.update(users).set({ role: 'admin' }).where(eq(users.userId, uid)).run();
-      }
-    } else {
-      try {
-        await db
-          .insert(users)
-          .values({ userId: uid, role: 'admin', started: 0, blocked: 0 })
-          .run();
-      } catch (_ins) {
-        try {
-          await db.update(users).set({ role: 'admin' }).where(eq(users.userId, uid)).run();
-        } catch (_e) {}
-      }
+    if (u && !isOwner(uid) && !(sl[0] && String(sl[0].status) === 'active') && String(u.role) !== 'admin') {
+      await db.update(users).set({ role: 'admin' }).where(eq(users.userId, uid)).run();
+    } else if (!u) {
+      await db.insert(users).values({ userId: uid, role: 'admin', started: 0, blocked: 0 }).run();
     }
   } catch (e) {
-    console.error('addChannelAdmin role', e);
+    console.error('addChannelAdmin role update', e);
+    // عضویت کانالی ثبت شده؛ خطای role را پنهان نکن.
+    return { ok: true, reason: already ? 'already' : 'added', warning: 'role_update_failed' };
   }
-  return { ok: true, reason: exists ? 'already' : 'added', channelKey: ck, userId: uid };
+  return { ok: true, reason: already ? 'already' : 'added', channelKey: ck, userId: uid };
 }
 
 export async function removeChannelAdmin(userId, channelKey) {
   const uid = Number(userId);
-  const ck = String(channelKey || '');
-  if (!uid || !ck) return { ok: false };
+  const ck = normalizeChannelKey(channelKey) || String(channelKey || '');
+  if (!Number.isSafeInteger(uid) || uid <= 0 || !ck) return { ok: false, reason: 'bad_args' };
   try {
-    const all = (await db.select().from(channelAdmins).all()) || [];
-    for (const r of all) {
-      const rid = Number(r.userId ?? r.user_id);
-      const rck = String((r.channelKey ?? r.channel_key) || '');
-      if (rid === uid && rck === ck) {
-        const id = r.id;
-        try {
-          if (id != null) {
-            await db.delete(channelAdmins).where(eq(channelAdmins.id, id)).run();
-          } else {
-            await db
-              .delete(channelAdmins)
-              .where(and(eq(channelAdmins.userId, uid), eq(channelAdmins.channelKey, ck)))
-              .run();
-          }
-        } catch (e) {
-          console.error('removeChannelAdmin row', e);
-        }
-      }
-    }
-    try {
-      await settingSet('admin_removed:' + ck + ':' + uid, '1');
-    } catch (_e) {}
-    // لغو شیفت‌های فعال این ادمین در همین کانال
-    try {
-      const allSh = (await db.select().from(shifts).all()) || [];
-      for (const s of allSh) {
-        const sid = Number(s.adminId ?? s.admin_id);
-        const sck = String((s.channelKey ?? s.channel_key) || '');
-        const sst = String(s.status || 'active');
-        if (sid === uid && sck === ck && sst === 'active') {
-          try {
-            if (s.id != null) {
-              await db.update(shifts).set({ status: 'cancelled' }).where(eq(shifts.id, s.id)).run();
-            }
-          } catch (_e) {}
-        }
-      }
-    } catch (eSh) {
-      console.error('removeChannelAdmin cancel shifts', eSh);
-    }
-    const left = await adminChannels(uid);
-    if (!left.length) {
-      try {
-        const u = await getUser(uid);
-        if (u && u.role === 'admin') {
-          await db.update(users).set({ role: 'user' }).where(eq(users.userId, uid)).run();
-        }
-      } catch (_e) {}
-    }
-    return { ok: true };
+    // ثبت tombstone قبل از حذف؛ recovery نباید عضویت حذف‌شده را برگرداند.
+    await settingSet('admin_removed:' + ck + ':' + uid, '1');
+    await db.delete(channelAdmins)
+      .where(and(eq(channelAdmins.userId, uid), eq(channelAdmins.channelKey, ck))).run();
   } catch (e) {
-    console.error('removeChannelAdmin', e);
-    return { ok: false };
+    console.error('removeChannelAdmin delete', e);
+    return { ok: false, reason: 'db_fail', detail: String((e && e.message) || e).slice(0, 120) };
   }
+
+  let shiftWarning = false;
+  try {
+    await db.update(shifts).set({ status: 'cancelled' })
+      .where(and(eq(shifts.adminId, uid), eq(shifts.channelKey, ck), eq(shifts.status, 'active'))).run();
+  } catch (e) {
+    shiftWarning = true;
+    console.error('removeChannelAdmin shifts', e);
+  }
+
+  try {
+    const remaining = await adminChannels(uid);
+    if (!remaining.length) {
+      const u = await getUser(uid);
+      if (u && String(u.role) === 'admin') {
+        await db.update(users).set({ role: 'user' }).where(eq(users.userId, uid)).run();
+      }
+    }
+  } catch (e) {
+    console.error('removeChannelAdmin role refresh', e);
+  }
+  return { ok: true, warning: shiftWarning ? 'shift_cancel_failed' : null };
 }
 
 export async function listAdminsByChannel(channelKey) {
+  const want = normalizeChannelKey(channelKey) || String(channelKey || '');
+  if (!want) return [];
   try {
-    const all = (await db.select().from(channelAdmins).all()) || [];
-    const rows = all.filter((r) => r.channelKey === channelKey || r.channel_key === channelKey);
+    const rows = (await db.select().from(channelAdmins)
+      .where(eq(channelAdmins.channelKey, want))
+      .orderBy(asc(channelAdmins.id))
+      .limit(500).all()) || [];
     const out = [];
+    const seen = Object.create(null);
     for (const r of rows) {
-      const uid = r.userId ?? r.user_id;
-      if (!uid) continue;
+      const uid = Number(r.userId ?? r.user_id);
+      if (!Number.isSafeInteger(uid) || uid <= 0 || seen[uid]) continue;
+      seen[uid] = true;
       let u = null;
-      try { u = await getUser(uid); } catch (_) {}
+      try { u = await getUser(uid); } catch (_e) {}
       out.push({ userId: uid, display: displayName(u, uid), user: u });
     }
     return out;
   } catch (e) {
-    console.error('listAdminsByChannel', channelKey, e);
-    return [];
+    console.error('listAdminsByChannel', want, e);
+    const err = new Error('db_read_failed:' + String((e && e.message) || e).slice(0, 120));
+    err.code = 'db_read_failed';
+    throw err;
   }
 }
 
-/** همگام‌سازی از گروه ادمین — getChatAdministrators + ثبت */
+export async function listAdminsByChannelPage(channelKey, page = 0) {
+  const want = normalizeChannelKey(channelKey) || String(channelKey || '');
+  const p = Math.max(0, Math.floor(Number(page) || 0));
+  if (!want) throw new Error('invalid_channel');
+  const rows = (await db.select().from(channelAdmins)
+    .where(eq(channelAdmins.channelKey, want))
+    .orderBy(asc(channelAdmins.id))
+    .limit(11).offset(p * 10).all()) || [];
+  const hasNext = rows.length > 10;
+  const visible = rows.slice(0, 10);
+  const admins = [];
+  const seen = Object.create(null);
+  for (const r of visible) {
+    const uid = Number(r.userId ?? r.user_id);
+    if (!Number.isSafeInteger(uid) || uid <= 0 || seen[uid]) continue;
+    seen[uid] = true;
+    let u = null;
+    try { u = await getUser(uid); } catch (_e) {}
+    admins.push({ userId: uid, display: displayName(u, uid), user: u });
+  }
+  return { admins, page: p, hasNext };
+}
+
+/**
+ * بازیابی مرحله‌ای از منابع دارای ارتباط قطعی کاربر↔کانال.
+ * هر فراخوانی حداکثر ۲۰ ردیف از هر منبع و ۸ ثبت ادمین انجام می‌دهد.
+ * شناسه‌ها با کلید اصلی صفحه‌بندی می‌شوند؛ هیچ all() بدون محدودیت وجود ندارد.
+ */
+export async function recoverAdminsFromHistory() {
+  const key = 'admin_recovery_v3';
+  const batchSize = 20;
+  const maxWrites = 8;
+  let state = null;
+  try {
+    const raw = await settingGet(key, '');
+    if (raw) state = JSON.parse(String(raw));
+  } catch (_e) {}
+  if (!state || state.version !== 3) {
+    state = {
+      version: 3,
+      cursors: { shifts: 0, messages: 0, subLeaders: 0 },
+      done: { shifts: false, messages: false, subLeaders: false },
+      pending: [],
+      stats: { pairs: 0, added: 0, already: 0, failed: 0, skippedRemoved: 0 },
+      complete: false,
+    };
+  }
+  if (state.complete) {
+    return { ok: true, done: true, hasMore: false, ...state.stats, report: { dbOk: { progress: 'complete' }, errors: [] } };
+  }
+
+  const errors = [];
+  const queued = Object.create(null);
+  for (const item of state.pending) queued[String(item.uid) + '|' + String(item.ck)] = true;
+  function addPair(uidValue, channelValue, source) {
+    const uid = Number(uidValue);
+    const ck = normalizeChannelKey(channelValue) || String(channelValue || '');
+    if (!Number.isSafeInteger(uid) || uid <= 0 || isOwner(uid) || !ck || !DEFAULT_CHANNELS[ck]) return;
+    const pair = uid + '|' + ck;
+    if (queued[pair]) return;
+    queued[pair] = true;
+    state.pending.push({ uid, ck, source, attempts: 0 });
+    state.stats.pairs++;
+  }
+
+  const sources = [
+    {
+      name: 'shifts', table: shifts, id: shifts.id,
+      read: async (cursor) => db.select({ id: shifts.id, uid: shifts.adminId, ck: shifts.channelKey })
+        .from(shifts).where(gt(shifts.id, cursor)).orderBy(asc(shifts.id)).limit(batchSize).all(),
+      consume: (r) => addPair(r.uid ?? r.admin_id, r.ck ?? r.channel_key, 'shift'),
+    },
+    {
+      name: 'messages', table: messages, id: messages.id,
+      read: async (cursor) => db.select({ id: messages.id, uid: messages.reviewedBy, ck: messages.channelKey })
+        .from(messages).where(gt(messages.id, cursor)).orderBy(asc(messages.id)).limit(batchSize).all(),
+      consume: (r) => addPair(r.uid ?? r.reviewed_by, r.ck ?? r.channel_key, 'message'),
+    },
+    {
+      name: 'subLeaders', table: subLeaders, id: subLeaders.userId,
+      read: async (cursor) => db.select({ id: subLeaders.userId, uid: subLeaders.userId, ck: subLeaders.channelKey, status: subLeaders.status })
+        .from(subLeaders).where(gt(subLeaders.userId, cursor)).orderBy(asc(subLeaders.userId)).limit(batchSize).all(),
+      consume: (r) => { if (String(r.status) === 'active') addPair(r.uid ?? r.user_id, r.ck ?? r.channel_key, 'subleader'); },
+    },
+  ];
+
+  const dbOk = {};
+  // تا وقتی صف قبلی خالی نشده، منبع جدید نخوان؛ صف recovery بی‌نهایت بزرگ نشود.
+  if (state.pending.length < maxWrites) for (const source of sources) {
+    if (state.done[source.name]) { dbOk[source.name] = 'done'; continue; }
+    try {
+      const rows = (await source.read(Number(state.cursors[source.name]) || 0)) || [];
+      for (const row of rows) {
+        source.consume(row);
+        const id = Number(row.id);
+        if (Number.isSafeInteger(id) && id > Number(state.cursors[source.name])) state.cursors[source.name] = id;
+      }
+      if (rows.length < batchSize) state.done[source.name] = true;
+      dbOk[source.name] = 'ok:' + rows.length;
+    } catch (e) {
+      dbOk[source.name] = 'fail';
+      errors.push(source.name + ':' + String((e && e.message) || e).slice(0, 120));
+    }
+  }
+
+  const work = state.pending.splice(0, maxWrites);
+  for (const item of work) {
+    try {
+      const removed = await settingGet('admin_removed:' + item.ck + ':' + item.uid, '0');
+      if (String(removed) === '1') {
+        state.stats.skippedRemoved++;
+        continue;
+      }
+      const result = await addChannelAdmin(item.uid, item.ck);
+      if (result && result.ok) {
+        if (result.reason === 'already' || result.reason === 'owner') state.stats.already++;
+        else state.stats.added++;
+      } else if (['read_fail', 'insert_fail'].includes(String(result && result.reason)) && Number(item.attempts || 0) < 2) {
+        item.attempts = Number(item.attempts || 0) + 1;
+        state.pending.push(item);
+      } else {
+        state.stats.failed++;
+        if (errors.length < 10) errors.push('add:' + item.uid + '@' + item.ck + ':' + String((result && result.reason) || 'failed'));
+      }
+    } catch (e) {
+      if (Number(item.attempts || 0) < 2) {
+        item.attempts = Number(item.attempts || 0) + 1;
+        state.pending.push(item);
+      } else {
+        state.stats.failed++;
+      }
+      if (errors.length < 10) errors.push('add:' + item.uid + '@' + item.ck + ':' + String((e && e.message) || e).slice(0, 120));
+    }
+  }
+
+  state.complete = Object.values(state.done).every(Boolean) && state.pending.length === 0;
+  try {
+    const serialized = JSON.stringify(state);
+    await settingSet(key, serialized);
+    const verify = await settingGet(key, '');
+    if (String(verify || '') !== serialized) errors.push('progress_write:verification_failed');
+  } catch (e) {
+    errors.push('progress_write:' + String((e && e.message) || e).slice(0, 120));
+  }
+  const hasMore = !state.complete;
+  return {
+    ok: errors.length === 0 && state.stats.failed === 0,
+    done: state.complete,
+    hasMore,
+    pairs: state.stats.pairs,
+    added: state.stats.added,
+    already: state.stats.already,
+    failed: state.stats.failed,
+    report: { dbOk, errors, pending: state.pending.length, cursors: state.cursors, done: state.done },
+  };
+}
+
 export async function syncAdminsFromGroup(channelKey) {
   // SYNC از گروه غیرفعال — فقط افزودن/حذف دستی
   return { ok: true, added: 0, total: 0, disabled: true };
@@ -2148,11 +2596,15 @@ export async function buildAdminStatsPayload(day, channelScope) {
     allSh = [];
   }
 
-  let caRows = [];
-  try {
-    caRows = (await db.select().from(channelAdmins).all()) || [];
-  } catch (_e) {
-    caRows = [];
+  const caRowsByChannel = Object.create(null);
+  for (const key of scopeKeys) {
+    try {
+      caRowsByChannel[key] = (await db.select().from(channelAdmins)
+        .where(eq(channelAdmins.channelKey, String(key))).limit(500).all()) || [];
+    } catch (e) {
+      console.error('buildAdminStatsPayload channelAdmins', key, e);
+      caRowsByChannel[key] = null;
+    }
   }
 
   // فقط پیام‌های بررسی‌شده همان روز (تقویم تهران)
@@ -2169,6 +2621,7 @@ export async function buildAdminStatsPayload(day, channelScope) {
     if (!conf) continue;
 
     const validAdminIds = {};
+    const caRows = caRowsByChannel[key] || [];
     for (const ca of caRows) {
       if (String(ca.channelKey || ca.channel_key) !== key) continue;
       const aid = Number(ca.userId || ca.user_id);
@@ -2284,261 +2737,187 @@ export async function buildAdminStatsPayload(day, channelScope) {
 }
 
 export async function getStatsDashboardText() {
-  const _nl = String.fromCharCode(10);
-
-  async function countAll() {
-    try {
-      const rows = (await db.select({ n: sql`count(*)` }).from(messages).all()) || [];
-      return Number((rows[0] && (rows[0].n != null ? rows[0].n : Object.values(rows[0])[0])) || 0);
-    } catch (e) {
-      console.error('stats total', e);
-      return 0;
-    }
+  const nl = String.fromCharCode(10);
+  const STATS_WINDOW = 15000;
+  const channelList = Object.values(DEFAULT_CHANNELS || {});
+  const knownKeys = {};
+  for (let i = 0; i < channelList.length; i++) {
+    const c = channelList[i];
+    if (c && c.key) knownKeys[String(c.key)] = c.title || c.key;
   }
 
-  // شمارش مستقیم با یک GROUP BY — بدون نمونه و بدون مقیاس
-  // (count(*) WHERE status روی ۱۰۰k+ گاهی timeout می‌دهد؛ groupBy یک اسکن است)
-  let pe = 0;
-  let ap = 0;
-  let rj = 0;
-  let accurate = false;
-  const byCh = {};
-  for (const c of Object.values(DEFAULT_CHANNELS || {})) {
-    byCh[c.key] = { total: 0, pe: 0, ap: 0, rj: 0, title: c.title };
-  }
-
-  async function loadStatusCounts() {
-    // مسیر ۱: groupBy روی status
-    try {
-      const rows =
-        (await db
-          .select({
-            status: messages.status,
-            n: sql`count(*)`,
-          })
-          .from(messages)
-          .groupBy(messages.status)
-          .all()) || [];
-      if (rows && rows.length) {
-        let p = 0,
-          a = 0,
-          r = 0;
-        for (const row of rows) {
-          const st = String(row.status || '');
-          const n = Number(row.n != null ? row.n : Object.values(row)[1]) || 0;
-          if (st === 'pending' || st === 'publishing') p += n;
-          else if (st === 'approved') a += n;
-          else if (st === 'rejected') r += n;
-        }
-        return { pe: p, ap: a, rj: r, ok: true };
-      }
-    } catch (e) {
-      console.error('stats groupBy status', e);
-    }
-    // مسیر ۲: چهار count جدا (fallback)
-    async function one(st) {
-      try {
-        const rows =
-          (await db.select({ n: sql`count(*)` }).from(messages).where(eq(messages.status, st)).all()) ||
-          [];
-        return Number((rows[0] && (rows[0].n != null ? rows[0].n : Object.values(rows[0])[0])) || 0);
-      } catch (e) {
-        console.error('stats status', st, e);
-        return null;
-      }
-    }
-    const p1 = await one('pending');
-    const p2 = await one('publishing');
-    const a1 = await one('approved');
-    const r1 = await one('rejected');
-    if (p1 == null || a1 == null || r1 == null) return { pe: 0, ap: 0, rj: 0, ok: false };
-    return { pe: Number(p1) + Number(p2 || 0), ap: Number(a1), rj: Number(r1), ok: true };
-  }
-
-  async function loadChannelCounts() {
-    try {
-      const rows =
-        (await db
-          .select({
-            status: messages.status,
-            channelKey: messages.channelKey,
-            n: sql`count(*)`,
-          })
-          .from(messages)
-          .groupBy(messages.status, messages.channelKey)
-          .all()) || [];
-      if (rows && rows.length) {
-        const out = {};
-        for (const c of Object.values(DEFAULT_CHANNELS || {})) {
-          out[c.key] = { total: 0, pe: 0, ap: 0, rj: 0, title: c.title };
-        }
-        for (const row of rows) {
-          const st = String(row.status || '');
-          const ck = String((row.channelKey ?? row.channel_key) || '');
-          if (!out[ck]) continue;
-          const n = Number(row.n != null ? row.n : Object.values(row)[2]) || 0;
-          out[ck].total += n;
-          if (st === 'pending' || st === 'publishing') out[ck].pe += n;
-          else if (st === 'approved') out[ck].ap += n;
-          else if (st === 'rejected') out[ck].rj += n;
-        }
-        return { byCh: out, ok: true };
-      }
-    } catch (e) {
-      console.error('stats groupBy channel', e);
-    }
-    return { byCh: null, ok: false };
-  }
-
-  const total = await countAll();
-  const sc = await loadStatusCounts();
-  pe = sc.pe;
-  ap = sc.ap;
-  rj = sc.rj;
-  accurate = sc.ok;
-
-  const chRes = await loadChannelCounts();
-  if (chRes.ok && chRes.byCh) {
-    for (const k of Object.keys(chRes.byCh)) byCh[k] = chRes.byCh[k];
-  } else if (accurate) {
-    // اگر groupBy کانال نشد ولی status دقیق بود، تفکیک را از نسبت کل نگه می‌داریم
-    accurate = true;
-  } else {
-    accurate = false;
-  }
-
-  // اگر groupBy هم شکست خورد، هرگز نمونه ۸هزارتایی را به عنوان «از اول تا الان» نشان نده
-  // pe/ap/rj روی ۰ می‌مانند و note می‌گوید شمارش مستقیم ممکن نشد
-  if (!sc.ok) {
-    pe = 0;
-    ap = 0;
-    rj = 0;
-    accurate = false;
-  }
-
-  let userCount = 0;
+  // فقط ۱۵٬۰۰۰ پیام آخر — بدون اسکن کل جدول
+  let rows = [];
   try {
-    const ur = (await db.select({ n: sql`count(*)` }).from(users).all()) || [];
-    userCount = Number((ur[0] && (ur[0].n != null ? ur[0].n : Object.values(ur[0])[0])) || 0);
-  } catch (_e) {}
-
-  let adminUnique = 0;
-  try {
-    const ar = (await db.select().from(channelAdmins).all()) || [];
-    const set = {};
-    for (const a of ar) {
-      const id = Number(a.userId ?? a.user_id);
-      if (id) set[id] = 1;
-    }
-    adminUnique = Object.keys(set).length;
-  } catch (_e) {}
-
-  let shToday = 0;
-  try {
-    const now = tehranNow();
-    const pdate = periodDateStr(now);
-    const sh = (await db.select().from(shifts).limit(800).all()) || [];
-    shToday = sh.filter(function (s) {
-      if (String(s.status) !== 'active') return false;
-      const sd = String(s.shiftDate ?? s.shift_date ?? '');
-      return sd === String(now.date) || sd === String(pdate);
-    }).length;
-  } catch (_e) {}
-
-  // امروز: نمونهٔ جدیدترین‌ها (بدون ایندکس زمانی دقیق‌تر ممکن نیست)
-  let todayPe = 0, todayAp = 0, todayRj = 0, todayNew = 0;
-  try {
-    const today = tehranNow().date;
-    const sample =
+    rows =
       (await db
         .select({
+          id: messages.id,
           status: messages.status,
-          submittedAt: messages.submittedAt,
-          reviewedAt: messages.reviewedAt,
+          channelKey: messages.channelKey,
         })
         .from(messages)
         .orderBy(desc(messages.id))
-        .limit(15000)
+        .limit(STATS_WINDOW)
         .all()) || [];
-    for (const m of sample) {
-      const subD = tehranDateOfTs(m.submittedAt);
-      const revD = tehranDateOfTs(m.reviewedAt);
-      if (subD === today) {
-        todayNew++;
-        if (String(m.status) === 'pending' || String(m.status) === 'publishing') todayPe++;
-      }
-      if (revD === today) {
-        const st = String(m.status || '');
-        if (st === 'approved') todayAp++;
-        else if (st === 'rejected') todayRj++;
-      }
-    }
-  } catch (_e) {}
-
-  let by = '';
-  for (const c of Object.values(DEFAULT_CHANNELS || {})) {
-    const b = byCh[c.key] || { total: 0, pe: 0, ap: 0, rj: 0 };
-    by +=
-      '• ' + c.title + ': ' + b.total + ' (🟡' + b.pe + ' 🟢' + b.ap + ' 🔴' + b.rj + ')' + _nl;
+  } catch (e) {
+    const msg = String((e && (e.message || e.description)) || e).slice(0, 180);
+    console.error('getStatsDashboardText window', e);
+    return (
+      '📊 آمار کل' +
+      nl +
+      nl +
+      '⚠️ خواندن ۱۵٬۰۰۰ پیام اخیر ناموفق بود.' +
+      nl +
+      'خطا: ' +
+      msg +
+      nl +
+      'هیچ عدد صفر جعلی نمایش داده نشد.'
+    );
   }
 
-  let text =
-    '📊 داشبورد آماری' +
-    _nl +
-    _nl +
-    '① از اول تا الان (شمارش مستقیم)' +
-    _nl +
-    '• کل پیام‌ها: ' +
+  const sampleN = rows.length;
+  // totals
+  let total = 0;
+  let pending = 0;
+  let rejected = 0;
+  let approved = 0;
+  let publishing = 0;
+  let other = 0;
+  // per channel: { total, pending, rejected, approved, publishing, other }
+  const byCh = Object.create(null);
+
+  function bucket(ck) {
+    const key = String(ck || '?');
+    if (!byCh[key]) {
+      byCh[key] = {
+        total: 0,
+        pending: 0,
+        rejected: 0,
+        approved: 0,
+        publishing: 0,
+        other: 0,
+      };
+    }
+    return byCh[key];
+  }
+
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    if (!r) continue;
+    total += 1;
+    const st = String(r.status || '');
+    const rawCk = String((r.channelKey ?? r.channel_key) || '');
+    const ck = normalizeChannelKey(rawCk) || rawCk || '?';
+    const b = bucket(ck);
+    b.total += 1;
+    if (st === 'pending') {
+      pending += 1;
+      b.pending += 1;
+    } else if (st === 'rejected') {
+      rejected += 1;
+      b.rejected += 1;
+    } else if (st === 'approved') {
+      approved += 1;
+      b.approved += 1;
+    } else if (st === 'publishing') {
+      publishing += 1;
+      b.publishing += 1;
+    } else {
+      other += 1;
+      b.other += 1;
+    }
+  }
+
+  // ترتیب نمایش: کانال‌های پیکربندی‌شده اول، بعد بقیه
+  const orderedKeys = [];
+  const seen = Object.create(null);
+  for (let i = 0; i < channelList.length; i++) {
+    const k = String(channelList[i].key);
+    orderedKeys.push(k);
+    seen[k] = 1;
+  }
+  const extra = Object.keys(byCh).filter(function (k) {
+    return !seen[k];
+  });
+  extra.sort();
+  for (let i = 0; i < extra.length; i++) orderedKeys.push(extra[i]);
+
+  let body = '';
+  for (let i = 0; i < orderedKeys.length; i++) {
+    const k = orderedKeys[i];
+    const b = byCh[k] || {
+      total: 0,
+      pending: 0,
+      rejected: 0,
+      approved: 0,
+      publishing: 0,
+      other: 0,
+    };
+    const title = knownKeys[k] || k;
+    body +=
+      '• «' +
+      title +
+      '» (' +
+      k +
+      ')' +
+      nl +
+      '   کل: ' +
+      b.total +
+      nl +
+      '   🟡 pending: ' +
+      b.pending +
+      nl +
+      '   🔴 rejected: ' +
+      b.rejected +
+      nl +
+      '   🟢 approved: ' +
+      b.approved +
+      nl +
+      '   📤 publishing: ' +
+      b.publishing +
+      (b.other ? nl + '   سایر: ' + b.other : '') +
+      nl;
+  }
+
+  return (
+    '📊 آمار کل (فقط ' +
+    sampleN +
+    ' پیام آخر از حداکثر ' +
+    STATS_WINDOW +
+    ')' +
+    nl +
+    nl +
+    '① جمع روی همین پنجره' +
+    nl +
+    '• کل: ' +
     total +
-    _nl +
-    '• در انتظار: ' +
-    pe +
-    _nl +
-    '• تأیید شده: ' +
-    ap +
-    _nl +
-    '• رد شده: ' +
-    rj +
-    _nl +
-    '• کاربران: ' +
-    userCount +
-    _nl +
-    '• ادمین‌های یکتا: ' +
-    adminUnique +
-    _nl +
-    _nl +
-    '② نمونه ۱۵ هزار پیام اخیر' +
-    _nl +
-    '📅 امروز (تهران) از روی همین نمونه:' +
-    _nl +
-    '• جدید امروز: ' +
-    todayNew +
-    _nl +
-    '• صف امروز: ' +
-    todayPe +
-    _nl +
-    '• تأیید امروز: ' +
-    todayAp +
-    _nl +
-    '• رد امروز: ' +
-    todayRj +
-    _nl +
-    '• شیفت فعال امروز: ' +
-    shToday +
-    _nl +
-    _nl +
-    '📺 تفکیک کانال (کل با count یا نمونه اخیر):' +
-    _nl +
-    by +
-    _nl +
-    (accurate
-      ? '✅ بخش «از اول» و تفکیک کانال از شمارش مستقیم (GROUP BY) است. امروز از نمونه اخیر.'
-      : '⚠️ شمارش مستقیم status ممکن نشد؛ اعداد pe/ap/rj بخش ۱ صفر شده‌اند تا با نمونه اشتباه گرفته نشوند. امروز از نمونه اخیر.') +
-    _nl;
-
-  return text;
+    nl +
+    '• pending: ' +
+    pending +
+    nl +
+    '• rejected: ' +
+    rejected +
+    nl +
+    '• approved: ' +
+    approved +
+    nl +
+    '• publishing: ' +
+    publishing +
+    (other ? nl + '• سایر status: ' + other : '') +
+    nl +
+    nl +
+    '② به تفکیک کانال (همان ' +
+    sampleN +
+    ' پیام)' +
+    nl +
+    body +
+    nl +
+    'ℹ️ هیچ اسکن کامل جدولی انجام نشد؛ فقط ORDER BY id DESC LIMIT ' +
+    STATS_WINDOW +
+    '.'
+  );
 }
-
 
 export async function checkInactiveShiftAndCancel(channelKey, opts) {
   // disabled — do nothing
@@ -2566,7 +2945,10 @@ export const REVIEW_BATCH_SIZE = 18;
 /** همیشه برابر REVIEW_BATCH_SIZE */
 export const REVIEW_BATCH_HARD = REVIEW_BATCH_SIZE;
 const REVIEW_LOCK_TTL_MS = 12 * 1000;
-const REVIEW_CLAIM_TTL_MS = 90 * 60 * 1000;
+const REVIEW_CLAIM_TTL_MS = 15 * 60 * 1000; // lease بازبینی؛ تمدید با اکشن واقعی
+export function getReviewClaimTtlMs() {
+  return REVIEW_CLAIM_TTL_MS;
+}
 const PUBLISHING_STUCK_MS = 20 * 60 * 1000;
 const BATCH_SEND_GAP_MS = 45;
 const BATCH_MAX_RETRIES_PER_MSG = 2;
@@ -2625,15 +3007,22 @@ function isPermanentTelegramError(err) {
 }
 function normalizeBatchState(raw, adminId) {
   const b = raw && typeof raw === 'object' ? raw : {};
+  const channelKeys = Array.isArray(b.channelKeys)
+    ? b.channelKeys.map(String).filter(Boolean)
+    : b.channelKey
+      ? [String(b.channelKey)]
+      : [];
   return {
     ids: Array.isArray(b.ids) ? b.ids.map(Number).filter(Boolean) : [],
     delivered: Array.isArray(b.delivered) ? b.delivered.map(Number).filter(Boolean) : [],
     failed: Array.isArray(b.failed) ? b.failed.map(Number).filter(Boolean) : [],
+    channelKeys: channelKeys,
     batchNumber: Number(b.batchNumber) || 1,
     createdAt: Number(b.createdAt) || Date.now(),
     periodDate: b.periodDate || periodDateStr(),
     version: Number(b.version) || 1,
     adminId: Number(b.adminId || adminId) || Number(adminId) || 0,
+    completed: !!b.completed,
   };
 }
 
@@ -2650,31 +3039,45 @@ export function shiftActiveNow(s, now, pdate) {
   if (sd === 'perm' || sd === 'permanent') return false;
   const today = String(pdate || now.date || '');
   const calToday = String(now.date || today);
+  const toMin = function (hm) {
+    const p = String(hm).split(':').map(Number);
+    return (p[0] || 0) * 60 + (p[1] || 0);
+  };
+  const startMin = toMin(start);
+  const endMin = toMin(end);
+  const overnight = endMin < startMin;
+  const nowMin = toMin(now.hm);
+
   // تاریخ امروز (period یا تقویم)
   if (sd === today || sd === calToday) {
-    return inRange(now.hm, start, end);
+    if (!inRange(now.hm, start, end)) return false;
+    // overnight روی روز شروع: صبح زود همان روز هنوز شروع نشده
+    if (overnight && nowMin < startMin) return false;
+    return true;
   }
-  // شیفت overnight ثبت‌شده روی دیروز: اگر الان داخل بازه زمانی است بپذیر
-  if (inRange(now.hm, start, end)) {
-    try {
-      const parts = String(today).split('-').map(Number);
-      if (parts.length === 3 && parts[0]) {
-        const dt = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2]));
-        dt.setUTCDate(dt.getUTCDate() - 1);
-        const y =
-          dt.getUTCFullYear() +
-          '-' +
-          String(dt.getUTCMonth() + 1).padStart(2, '0') +
-          '-' +
-          String(dt.getUTCDate()).padStart(2, '0');
-        if (sd === y) return true;
-      }
-    } catch (_e) {}
-  }
+
+  // فقط overnight ثبت‌شده روی دیروز، در بازهٔ بعداز‌نیمه‌شب
+  if (!overnight) return false;
+  if (!inRange(now.hm, start, end)) return false;
+  // باید در بخش صبح (قبل از start) باشیم
+  if (nowMin >= startMin) return false;
+  try {
+    const parts = String(calToday).split('-').map(Number);
+    if (parts.length === 3 && parts[0]) {
+      const dt = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2]));
+      dt.setUTCDate(dt.getUTCDate() - 1);
+      const y =
+        dt.getUTCFullYear() +
+        '-' +
+        String(dt.getUTCMonth() + 1).padStart(2, '0') +
+        '-' +
+        String(dt.getUTCDate()).padStart(2, '0');
+      if (sd === y) return true;
+    }
+  } catch (_e) {}
   return false;
 }
 
-/** کلید کانال‌هایی که ادمین همین الان برایشان شیفت فعال دارد */
 export function shiftIntervalOverlaps(startHm, endHm, otherStartHm, otherEndHm) {
   const toOrd = (hm) => {
     const parts = String(hm || '0:0').split(':').map(Number);
@@ -2701,7 +3104,7 @@ export async function pruneOldShifts() {
   try {
     const now = tehranNow();
     const pdate = periodDateStr(now);
-    const all = (await db.select().from(shifts).all()) || [];
+    const all = (await db.select().from(shifts).where(eq(shifts.status, 'active')).limit(500).all()) || [];
     let n = 0;
     for (const s of all) {
       const sd = String(s.shiftDate ?? s.shift_date ?? '');
@@ -2739,7 +3142,7 @@ export async function pruneOldShifts() {
 
 export async function cancelInvalidShifts() {
   try {
-    const all = (await db.select().from(shifts).all()) || [];
+    const all = (await db.select().from(shifts).where(eq(shifts.status, 'active')).limit(500).all()) || [];
     let n = 0;
     for (const s of all) {
       if (String(s.status) !== 'active') continue;
@@ -2765,7 +3168,7 @@ export async function cancelInvalidShifts() {
 
 export async function cancelAllPermanentShifts() {
   try {
-    const all = (await db.select().from(shifts).all()) || [];
+    const all = (await db.select().from(shifts).where(eq(shifts.status, 'active')).limit(500).all()) || [];
     let n = 0;
     for (const s of all) {
       if (String(s.status) !== 'active') continue;
@@ -2819,7 +3222,20 @@ export function filterPeriodShifts(rows, pdate) {
   });
 }
 
-export async function isChannelSlotTaken(channelKey, startHm, endHm, excludeShiftId) {
+/**
+ * آیا بازه برای همین ادمین تداخل دارد؟
+ * هم‌پوشانی ادمین دیگر = مجاز (کار موازی).
+ * forAdminId: اگر داده شود فقط شیفت‌های همان ادمین مانع می‌شوند.
+ * اگر forAdminId نباشد، برای سازگاری قدیمی null برمی‌گردد مگر خطای DB (دیگر slot سراسری قفل نیست).
+ */
+/** حداکثر ادمین هم‌زمان روی یک بازهٔ یک‌ساعته در هر کانال */
+export const MAX_ADMINS_PER_SHIFT_SLOT = 2;
+
+/**
+ * تعداد ادمین یکتای فعال که با بازه [startHm,endHm] در کانال هم‌پوشانی دارند.
+ * excludeAdminId: این ادمین در شمارش نیاید (برای چک «آیا جا برای من هست»).
+ */
+export async function countChannelSlotAdmins(channelKey, startHm, endHm, excludeAdminId) {
   try {
     const rows =
       (await db
@@ -2828,20 +3244,60 @@ export async function isChannelSlotTaken(channelKey, startHm, endHm, excludeShif
         .where(and(eq(shifts.channelKey, String(channelKey)), eq(shifts.status, 'active')))
         .all()) || [];
     const pdate = periodDateStr(tehranNow());
+    const seen = {};
+    const ex = excludeAdminId != null ? Number(excludeAdminId) : null;
+    for (const s of rows) {
+      const sd = String(s.shiftDate ?? s.shift_date ?? '');
+      if (sd === 'perm' || sd === 'permanent') continue;
+      if (sd !== String(pdate)) continue;
+      if (String(s.startHm) === String(s.endHm)) continue;
+      if (!shiftIntervalOverlaps(startHm, endHm, s.startHm || s.start_hm, s.endHm || s.end_hm)) continue;
+      const aid = Number(s.adminId ?? s.admin_id) || 0;
+      if (!aid) continue;
+      if (ex != null && aid === ex) continue;
+      seen[aid] = 1;
+    }
+    return Object.keys(seen).length;
+  } catch (e) {
+    console.error('countChannelSlotAdmins', e);
+    return MAX_ADMINS_PER_SHIFT_SLOT; // fail-closed
+  }
+}
+
+/** آیا ظرفیت بازه پر است؟ (بدون احتساب خود ادمین) */
+export async function isChannelSlotFull(channelKey, startHm, endHm, forAdminId) {
+  const n = await countChannelSlotAdmins(channelKey, startHm, endHm, forAdminId);
+  return n >= MAX_ADMINS_PER_SHIFT_SLOT;
+}
+
+export async function isChannelSlotTaken(channelKey, startHm, endHm, excludeShiftId, forAdminId) {
+  try {
+    const rows =
+      (await db
+        .select()
+        .from(shifts)
+        .where(and(eq(shifts.channelKey, String(channelKey)), eq(shifts.status, 'active')))
+        .all()) || [];
+    const pdate = periodDateStr(tehranNow());
+    const aid = forAdminId != null ? Number(forAdminId) : null;
     for (const s of rows) {
       if (excludeShiftId != null && Number(s.id) === Number(excludeShiftId)) continue;
       const sd = String(s.shiftDate ?? s.shift_date ?? '');
       if (sd === 'perm' || sd === 'permanent') continue;
       if (sd !== String(pdate)) continue;
       if (String(s.startHm) === String(s.endHm)) continue;
-      if (shiftIntervalOverlaps(startHm, endHm, s.startHm || s.start_hm, s.endHm || s.end_hm)) {
-        return s;
+      if (!shiftIntervalOverlaps(startHm, endHm, s.startHm || s.start_hm, s.endHm || s.end_hm)) continue;
+      // فقط تداخل با همان ادمین مسدودکننده است
+      if (aid != null) {
+        if (Number(s.adminId ?? s.admin_id) === aid) return s;
+        continue;
       }
+      // بدون forAdminId: دیگر اسلات را سراسری پر اعلام نکن (هم‌پوشانی چند ادمین مجاز)
+      continue;
     }
     return null;
   } catch (e) {
     console.error('isChannelSlotTaken', e);
-    // fail-closed: وانمود کن پر است تا دابل‌بوک نشود
     return { id: -1, adminId: 0, _error: true };
   }
 }
@@ -2914,15 +3370,8 @@ export async function dedupeActiveShifts(channelKey) {
           drop = true;
           break;
         }
-        // هم‌پوشانی بین دو ادمین مختلف → دومی حذف
-        if (
-          !sameAdmin &&
-          shiftIntervalOverlaps(s.startHm, s.endHm, k.startHm, k.endHm)
-        ) {
-          drop = true;
-          break;
-        }
-        // همان ادمین بازه هم‌پوشان
+        // هم‌پوشانی دو ادمین مختلف مجاز است (کار موازی روی یک کانال)
+        // همان ادمین بازه هم‌پوشان → تکراری
         if (
           sameAdmin &&
           shiftIntervalOverlaps(s.startHm, s.endHm, k.startHm, k.endHm)
@@ -3067,25 +3516,8 @@ export async function activeShiftChannelKeys(adminId) {
   try {
     const now = tehranNow();
     const pdate = periodDateStr(now);
-    let rows = [];
-    try {
-      rows =
-        (await db
-          .select()
-          .from(shifts)
-          .where(and(eq(shifts.adminId, uid), eq(shifts.status, 'active')))
-          .all()) || [];
-    } catch (_e1) {
-      try {
-        const all = (await db.select().from(shifts).all()) || [];
-        rows = all.filter(function (s) {
-          return Number(s.adminId ?? s.admin_id) === uid && String(s.status) === 'active';
-        });
-      } catch (e2) {
-        console.error('activeShiftChannelKeys', e2);
-        return [];
-      }
-    }
+    const rows = (await db.select().from(shifts)
+      .where(eq(shifts.adminId, uid)).orderBy(asc(shifts.id)).limit(200).all()) || [];
     const keys = [];
     const seen = {};
     for (const s of rows) {
@@ -3128,10 +3560,11 @@ export async function hasActiveShift(adminId, channelKey) {
 export async function allowedReviewChannels(userId) {
   // مالک: همه کانال‌ها بدون نیاز به شیفت
   if (isOwner(userId)) return Object.keys(DEFAULT_CHANNELS || {});
+  // ادمین/ساب‌لیدر: فقط کانال‌هایی که همین الان شیفت فعال دارند
+  // (ساب‌لیدر خارج شیفت دیگر صف pending نمی‌گیرد)
   try {
     const keys = await activeShiftChannelKeys(userId);
     if (keys && keys.length) {
-      // نرمال‌سازی و یکتا
       const seen = {};
       const out = [];
       for (const k of keys) {
@@ -3141,15 +3574,6 @@ export async function allowedReviewChannels(userId) {
         out.push(nk);
       }
       return out;
-    }
-  } catch (_e) {}
-  // ساب‌لیدر بدون شیفت فعال: دسترسی مدیریتی به کانال خودش (عمدی).
-  // این بررسی‌ها در آمار به‌عنوان «خارج شیفت» شمارش می‌شوند.
-  try {
-    const sl = await getActiveSubLeaderChannel(userId);
-    if (sl) {
-      const nk = normalizeChannelKey(sl) || String(sl);
-      return nk ? [nk] : [];
     }
   } catch (_e) {}
   return [];
@@ -3339,16 +3763,15 @@ async function getReviewClaim(msgId) {
         try { await db.delete(settings).where(eq(settings.key, reviewClaimKey(msgId))).run(); } catch (_e) {}
         return null;
       }
-      // اگر بیش از ۳۰ دقیقه در batch مانده و هنوز pending است → آزاد کن
-      if (age > 30 * 60 * 1000) {
-        try {
-          const row = await getMessageById(mid);
-          if (row && String(row.status || '') === 'pending') {
-            try { await db.delete(settings).where(eq(settings.key, reviewClaimKey(msgId))).run(); } catch (_e) {}
-            return null;
-          }
-        } catch (_e) {}
-      }
+      // اگر پیام دیگر pending نیست → claim را آزاد کن
+      try {
+        const row = await getMessageById(mid);
+        if (!row || String(row.status || '') !== 'pending') {
+          try { await db.delete(settings).where(eq(settings.key, reviewClaimKey(msgId))).run(); } catch (_e) {}
+          return null;
+        }
+      } catch (_e) {}
+      // claim داخل batch معتبر می‌ماند تا expiresAt (دزدی زودهنگام = تحویل تکراری)
     } catch (_e) {}
     return c;
   } catch (_e) {
@@ -3361,35 +3784,75 @@ async function tryClaimReviewMessage(msgId, adminId, batchNumber) {
   const aid = Number(adminId);
   if (!id || !aid) return { ok: false, code: 'bad' };
 
-  async function writeClaim() {
+  async function writeClaim(prevVersion) {
+    const ver = (Number(prevVersion) || 0) + 1;
+    const nowMs = Date.now();
+    let exp = nowMs + REVIEW_CLAIM_TTL_MS;
+    // سقف: پایان شیفت فعال روی کانال پیام در صورت وجود
+    try {
+      const row = await getMessageById(id);
+      const ck = row ? String((row.channelKey ?? row.channel_key) || '') : '';
+      if (ck) {
+        const keys = await activeShiftChannelKeys(aid);
+        // اگر شیفت فعال دارد، expires را به انتهای نزدیک‌ترین شیفت محدود کن (تقریبی با TTL)
+        if (keys && keys.length) {
+          /* TTL پایه ۱۵ دقیقه؛ تمدید در اکشن‌های واقعی */
+        }
+      }
+    } catch (_e) {}
     const payload = JSON.stringify({
       adminId: aid,
       batchNumber: Number(batchNumber) || 0,
-      claimedAt: Date.now(),
-      expiresAt: Date.now() + REVIEW_CLAIM_TTL_MS,
+      batchId: String(aid) + ':' + String(Number(batchNumber) || 0) + ':' + String(ver),
+      version: ver,
+      claimedAt: nowMs,
+      expiresAt: exp,
+      lastActivityAt: nowMs,
     });
     try {
       await db.insert(settings).values({ key: reviewClaimKey(id), value: payload }).run();
       return { ok: true };
     } catch (_e) {
+      // insert conflict — فقط اگر claim آزاد/منقضی/مال خودمان است آپدیت کن
       try {
-        await db
-          .update(settings)
-          .set({ value: payload })
-          .where(eq(settings.key, reviewClaimKey(id)))
-          .run();
-        return { ok: true, stolen: true };
-      } catch (_e2) {
         const again = await getReviewClaim(id);
-        if (again && Number(again.adminId) === aid) return { ok: true, renewed: true };
-        return { ok: false, code: 'held', holder: again ? Number(again.adminId) : null };
+        if (again && Number(again.adminId) === aid) {
+          await db
+            .update(settings)
+            .set({ value: payload })
+            .where(eq(settings.key, reviewClaimKey(id)))
+            .run();
+          return { ok: true, renewed: true };
+        }
+        if (again && Number(again.adminId) !== aid) {
+          return { ok: false, code: 'held', holder: Number(again.adminId) };
+        }
+        // claim خالی/منقضی شده — insert مجدد
+        try {
+          await db.delete(settings).where(eq(settings.key, reviewClaimKey(id))).run();
+        } catch (_eDel) {}
+        try {
+          await db.insert(settings).values({ key: reviewClaimKey(id), value: payload }).run();
+          return { ok: true };
+        } catch (_eIns2) {
+          const last = await getReviewClaim(id);
+          if (last && Number(last.adminId) === aid) return { ok: true, renewed: true };
+          return { ok: false, code: 'held', holder: last ? Number(last.adminId) : null };
+        }
+      } catch (_e2) {
+        return { ok: false, code: 'error' };
       }
     }
   }
 
   const existing = await getReviewClaim(id);
   if (existing) {
-    if (Number(existing.adminId) === aid) return { ok: true, renewed: true };
+    if (Number(existing.adminId) === aid) {
+      // تمدید lease با افزایش version
+      const r = await writeClaim(existing.version);
+      if (r.ok) return { ok: true, renewed: true, version: (Number(existing.version) || 0) + 1 };
+      return r;
+    }
     // آیا می‌توان claim یتیم/کهنه را گرفت؟
     let canSteal = false;
     try {
@@ -3407,8 +3870,11 @@ async function tryClaimReviewMessage(msgId, adminId, batchNumber) {
         holderBatch && holderBatch.createdAt
           ? Date.now() - Number(holderBatch.createdAt)
           : Number.POSITIVE_INFINITY;
-      // آزاد: در batch نیست، یا batch/claim بیش از ۲۰ دقیقه مانده
-      if (!inBatch || age > 20 * 60 * 1000 || batchAge > 20 * 60 * 1000) {
+      // آزاد فقط اگر در batch نگهدارنده نیست، یا claim منقضی/بیش از TTL مانده
+      // (۲۰ دقیقه دزدی اجباری حذف شد تا تحویل تکراری بین ادمین‌ها کم شود)
+      if (!inBatch) {
+        canSteal = true;
+      } else if (age > REVIEW_CLAIM_TTL_MS || batchAge > REVIEW_CLAIM_TTL_MS) {
         canSteal = true;
       }
     } catch (_e) {
@@ -3566,6 +4032,9 @@ export async function diagnoseReviewQueue(adminId) {
     pendingByAllowed: {},
     pendingByChannelSample: {},
     claimHints: 0,
+    available: 0,
+    heldByOthers: 0,
+    scanWindow: 5000,
   };
   try {
     info.shiftKeys = (await activeShiftChannelKeys(aid)) || [];
@@ -3573,95 +4042,55 @@ export async function diagnoseReviewQueue(adminId) {
     info.shiftKeysError = String((e && e.message) || e).slice(0, 120);
   }
   try {
-    info.allowed = (await allowedReviewChannels(aid)) || [];
-  } catch (e) {
-    info.allowedError = String((e && e.message) || e).slice(0, 120);
-  }
-  try {
-    const rows =
-      (await db
-        .select({ n: sql`count(*)` })
-        .from(messages)
-        .where(eq(messages.status, 'pending'))
-        .all()) || [];
-    info.pendingTotal = Number((rows[0] && (rows[0].n != null ? rows[0].n : Object.values(rows[0])[0])) || 0);
+    const list = await listPendingForReviewer(aid, { scanTotal: 5000 });
+    info.allowed = list.allowed || [];
+    info.pendingTotal = (list.all || []).length;
+    info.available = (list.available || []).length;
+    info.heldByOthers = Number(list.heldByOthers) || 0;
+    info.pendingByChannelSample = list.byChannel || {};
+    info.pendingByAllowed = list.byChannel || {};
+    info.scanned = list.scanned || 0;
+    info.claimHints = info.heldByOthers;
   } catch (e) {
     info.pendingTotalError = String((e && e.message) || e).slice(0, 120);
-  }
-  // نمونه pending اخیر برای توزیع کانال
-  try {
-    const sample =
-      (await db
-        .select({
-          id: messages.id,
-          status: messages.status,
-          channelKey: messages.channelKey,
-        })
-        .from(messages)
-        .where(eq(messages.status, 'pending'))
-        .orderBy(desc(messages.id))
-        .limit(500)
-        .all()) || [];
-    const by = Object.create(null);
-    for (const m of sample) {
-      const raw = String((m.channelKey ?? m.channel_key) || '');
-      const nk = normalizeChannelKey(raw) || raw || '?';
-      by[nk] = (by[nk] || 0) + 1;
-    }
-    info.pendingByChannelSample = by;
-  } catch (e) {
-    info.sampleError = String((e && e.message) || e).slice(0, 120);
-  }
-  // شمارش per allowed با variants
-  for (const ck of info.allowed || []) {
-    const nk = normalizeChannelKey(ck) || ck;
-    let n = 0;
-    const variants = [nk, ck];
-    const conf = DEFAULT_CHANNELS[nk];
-    if (conf) {
-      if (conf.key) variants.push(conf.key);
-      if (conf.title) variants.push(conf.title);
-    }
-    const seen = Object.create(null);
-    for (const v of variants) {
-      if (!v || seen[v]) continue;
-      seen[v] = 1;
-      try {
-        const rows =
-          (await db
-            .select({ n: sql`count(*)` })
-            .from(messages)
-            .where(and(eq(messages.status, 'pending'), eq(messages.channelKey, v)))
-            .all()) || [];
-        n += Number((rows[0] && (rows[0].n != null ? rows[0].n : Object.values(rows[0])[0])) || 0);
-      } catch (_e) {}
-    }
-    info.pendingByAllowed[nk || ck] = n;
+    try {
+      info.allowed = (await allowedReviewChannels(aid)) || [];
+    } catch (_e) {}
   }
   return info;
 }
 
-async function selectReviewablePending(adminId, limit) {
-  const need = Math.min(Math.max(Number(limit) || REVIEW_BATCH_SIZE, 1), 80);
-  const perVariant = Math.min(Math.max(need * 3, 30), 150);
+
+
+
+
+/**
+ * منبع حقیقت واحد برای صف pending قابل‌بررسی.
+ * اسکن آخرین SCAN_TOTAL پیام (DESC روی id) → فیلتر status=pending + کانال مجاز
+ * → مرتب‌سازی قدیمی→جدید → تفکیک available / heldByOthers
+ */
+export async function listPendingForReviewer(adminId, opts) {
+  opts = opts || {};
+  const SCAN_TOTAL = Math.max(1000, Math.min(Number(opts.scanTotal) || 5000, 8000));
+  const BATCH = 500;
+  const aid = Number(adminId);
 
   let ownerCh = '';
-  if (isOwner(adminId)) {
+  if (isOwner(aid)) {
     try {
-      ownerCh = String((await settingGet('owner_pend_ch:' + adminId, '')) || '');
+      ownerCh = String((await settingGet('owner_pend_ch:' + aid, '')) || '');
       if (ownerCh === 'all') ownerCh = '';
       if (ownerCh) ownerCh = normalizeChannelKey(ownerCh) || ownerCh;
     } catch (_e) {}
   }
 
-  // کانال‌های مجاز
   let channelKeys = [];
-  if (isOwner(adminId)) {
+  if (isOwner(aid)) {
     if (ownerCh) channelKeys = [ownerCh];
     else channelKeys = Object.keys(DEFAULT_CHANNELS || {});
   } else {
     try {
-      const allowList = await allowedReviewChannels(adminId);
+      const allowList = await allowedReviewChannels(aid);
       const seen = Object.create(null);
       for (const k of allowList || []) {
         const nk = normalizeChannelKey(k) || String(k || '');
@@ -3670,23 +4099,36 @@ async function selectReviewablePending(adminId, limit) {
         channelKeys.push(nk);
       }
     } catch (e) {
-      console.error('selectReviewablePending allow', e);
-      return [];
+      console.error('listPendingForReviewer allow', e);
+      return {
+        allowed: [],
+        all: [],
+        available: [],
+        heldByOthers: 0,
+        byChannel: {},
+        scanned: 0,
+      };
     }
   }
 
   if (!channelKeys.length) {
-    batchLog('select_no_allow', { adminId: Number(adminId) });
-    return [];
+    return {
+      allowed: [],
+      all: [],
+      available: [],
+      heldByOthers: 0,
+      byChannel: {},
+      scanned: 0,
+    };
   }
 
   function keyVariants(ck) {
     const out = [];
-    const seen = Object.create(null);
+    const seenV = Object.create(null);
     function add(v) {
       const s = String(v || '').trim();
-      if (!s || seen[s]) return;
-      seen[s] = true;
+      if (!s || seenV[s]) return;
+      seenV[s] = true;
       out.push(s);
     }
     add(ck);
@@ -3700,72 +4142,98 @@ async function selectReviewablePending(adminId, limit) {
     return out;
   }
 
-  const collected = [];
-  const seenId = Object.create(null);
-  let queryErrors = 0;
+  const allowSet = Object.create(null);
+  for (const ck of channelKeys) {
+    for (const v of keyVariants(ck)) allowSet[v] = true;
+    allowSet[String(ck)] = true;
+    const nk = normalizeChannelKey(ck) || ck;
+    if (nk) allowSet[nk] = true;
+  }
 
-  for (let ci = 0; ci < channelKeys.length; ci++) {
-    const ck = channelKeys[ci];
-    const variants = keyVariants(ck);
-    for (let vi = 0; vi < variants.length; vi++) {
-      const variant = variants[vi];
-      let rows = [];
-      try {
-        rows =
+  const pending = [];
+  const seenId = Object.create(null);
+  const byChannel = Object.create(null);
+  let cursor = null;
+  let scanned = 0;
+  let usedDirect = false;
+
+  // مسیر مستقیم: per-channel — اگر rows_read بخورد کل مسیر مستقیم را رها کن
+  try {
+    let directFailed = false;
+    for (let ci = 0; ci < channelKeys.length && !directFailed; ci++) {
+      const ck = channelKeys[ci];
+      const variants = keyVariants(ck);
+      for (let vi = 0; vi < variants.length && !directFailed; vi++) {
+        const variant = variants[vi];
+        let rows = [];
+        try {
+          rows =
+            (await db
+              .select()
+              .from(messages)
+              .where(and(eq(messages.status, 'pending'), eq(messages.channelKey, variant)))
+              .orderBy(desc(messages.id))
+              .limit(80)
+              .all()) || [];
+          usedDirect = true;
+        } catch (eDir) {
+          rows = [];
+          const em = String((eDir && eDir.message) || eDir || '');
+          if (em.indexOf('rows_read') >= 0 || em.indexOf('Sqlite') >= 0) {
+            directFailed = true;
+            usedDirect = false;
+          }
+        }
+        for (let ri = 0; ri < rows.length; ri++) {
+          const r = rows[ri];
+          if (!r) continue;
+          const mid = Number(r.id);
+          if (!mid || seenId[mid]) continue;
+          if (String(r.status || '') !== 'pending') continue;
+          seenId[mid] = 1;
+          pending.push(r);
+          const raw = String((r.channelKey ?? r.channel_key) || '');
+          const nk = normalizeChannelKey(raw) || raw || '?';
+          byChannel[nk] = (byChannel[nk] || 0) + 1;
+        }
+      }
+    }
+  } catch (eDirectAll) {
+    console.error('listPending direct', eDirectAll);
+  }
+
+  // اگر مسیر مستقیم چیزی نداد یا ناکافی بود، اسکن پنجرهٔ اخیر
+  if (pending.length < 18) {
+  while (scanned < SCAN_TOTAL) {
+    const take = Math.min(BATCH, SCAN_TOTAL - scanned);
+    let batch = [];
+    try {
+      if (cursor != null) {
+        batch =
           (await db
             .select()
             .from(messages)
-            .where(and(eq(messages.status, 'pending'), eq(messages.channelKey, variant)))
-            .orderBy(asc(messages.id))
-            .limit(perVariant)
+            .where(sql`${messages.id} < ${cursor}`)
+            .orderBy(desc(messages.id))
+            .limit(take)
             .all()) || [];
-      } catch (eQ) {
-        queryErrors++;
-        rows = [];
+      } else {
+        batch =
+          (await db
+            .select()
+            .from(messages)
+            .orderBy(desc(messages.id))
+            .limit(take)
+            .all()) || [];
       }
-      for (const r of rows) {
-        if (!r) continue;
-        const mid = Number(r.id);
-        if (!mid || seenId[mid]) continue;
-        if (String(r.status || '') !== 'pending') continue;
-        seenId[mid] = 1;
-        collected.push(r);
-      }
+    } catch (eScan) {
+      console.error('listPendingForReviewer scan', scanned, eScan);
+      break;
     }
-  }
-
-  // Fallback: اگر per-channel چیزی نداد، نمونه pending اخیر (DESC) و فیلتر حافظه
-  // (pendingهای بسیار قدیمی کانال‌های دیگر نباید کل پنجره ASC را ببلعند)
-  if (!collected.length) {
-    let sample = [];
-    try {
-      sample =
-        (await db
-          .select()
-          .from(messages)
-          .where(eq(messages.status, 'pending'))
-          .orderBy(desc(messages.id))
-          .limit(800)
-          .all()) || [];
-    } catch (e1) {
-      try {
-        const allm = (await db.select().from(messages).orderBy(desc(messages.id)).limit(1200).all()) || [];
-        sample = allm.filter(function (m) {
-          return String(m.status || '') === 'pending';
-        });
-      } catch (e2) {
-        console.error('selectReviewablePending fallback', e1, e2);
-        sample = [];
-      }
-    }
-    const allowSet = Object.create(null);
-    for (const ck of channelKeys) {
-      for (const v of keyVariants(ck)) allowSet[v] = true;
-      allowSet[ck] = true;
-      const nk = normalizeChannelKey(ck) || ck;
-      if (nk) allowSet[nk] = true;
-    }
-    for (const r of sample) {
+    if (!batch.length) break;
+    scanned += batch.length;
+    for (let i = 0; i < batch.length; i++) {
+      const r = batch[i];
       if (!r) continue;
       const mid = Number(r.id);
       if (!mid || seenId[mid]) continue;
@@ -3774,41 +4242,148 @@ async function selectReviewablePending(adminId, limit) {
       const nk = normalizeChannelKey(raw) || raw;
       if (!(allowSet[raw] || allowSet[nk])) continue;
       seenId[mid] = 1;
-      collected.push(r);
+      pending.push(r);
+      const bkey = nk || raw || '?';
+      byChannel[bkey] = (byChannel[bkey] || 0) + 1;
     }
+    const lastId = Number(batch[batch.length - 1].id);
+    if (!Number.isFinite(lastId) || lastId <= 1) break;
+    cursor = lastId;
+    if (batch.length < take) break;
   }
+  } // end fallback scan if pending.length < 18
 
-  collected.sort(function (a, b) {
+  pending.sort(function (a, b) {
     return (Number(a.id) || 0) - (Number(b.id) || 0);
   });
 
-  const out = collected.slice(0, need);
+  // تفکیک claim — FIFO قدیمی→جدید + آزادسازی claim یتیم
+  const available = [];
+  let heldByOthers = 0;
+  let claimChecked = 0;
+  const skipClaimCheck = !!opts.skipClaimCheck;
+  const claimBudget = Math.max(
+    40,
+    Math.min(Number(opts.claimBudget) || Math.max(REVIEW_BATCH_SIZE * 8, 120), 250)
+  );
+  const stopAfterAvailable = Number(opts.stopAfterAvailable) > 0 ? Number(opts.stopAfterAvailable) : 0;
+  if (skipClaimCheck) {
+    for (let i = 0; i < pending.length; i++) available.push(pending[i]);
+  } else {
+    for (let i = 0; i < pending.length; i++) {
+      if (claimChecked >= claimBudget) break;
+      if (stopAfterAvailable > 0 && available.length >= stopAfterAvailable) break;
+      const m = pending[i];
+      const mid = Number(m.id);
+      claimChecked += 1;
+      let held = null;
+      try {
+        held = await getReviewClaim(mid);
+      } catch (_e) {
+        held = null;
+      }
+      if (held && Number(held.adminId) !== aid) {
+        heldByOthers += 1;
+        continue;
+      }
+      available.push(m);
+    }
+    // اگر همهٔ ابتدای صف claim‌شده بودند، یتیم‌ها را آزاد کن
+    if (available.length === 0 && pending.length > 0) {
+      const retryN = Math.min(pending.length, Math.max(claimBudget, 100));
+      for (let i = 0; i < retryN; i++) {
+        if (stopAfterAvailable > 0 && available.length >= stopAfterAvailable) break;
+        const m = pending[i];
+        const mid = Number(m && m.id);
+        if (!mid) continue;
+        try {
+          const held = await getReviewClaim(mid);
+          if (!held || Number(held.adminId) === aid) {
+            available.push(m);
+            continue;
+          }
+          let holderBatch = null;
+          try { holderBatch = await getReviewBatch(held.adminId); } catch (_e) {}
+          const ids = (holderBatch && holderBatch.ids) || [];
+          let inB = false;
+          for (let j = 0; j < ids.length; j++) {
+            if (Number(ids[j]) === mid) { inB = true; break; }
+          }
+          if (!inB) {
+            try { await db.delete(settings).where(eq(settings.key, reviewClaimKey(mid))).run(); } catch (_e) {}
+            available.push(m);
+          }
+        } catch (_e) {}
+      }
+    }
+  }
 
-  batchLog('select_pending', {
-    adminId: Number(adminId),
+  batchLog('list_pending', {
+    adminId: aid,
     channels: channelKeys,
-    matched: collected.length,
-    returned: out.length,
-    need: need,
-    queryErrors: queryErrors,
+    scanned: scanned,
+    matched: pending.length,
+    available: available.length,
+    held: heldByOthers,
+    claimChecked: claimChecked,
+    claimBudget: claimBudget,
+    usedDirect: !!usedDirect,
   });
 
-  return out;
+  return {
+    allowed: channelKeys,
+    all: pending,
+    available: available,
+    heldByOthers: heldByOthers,
+    byChannel: byChannel,
+    scanned: scanned,
+    claimChecked: claimChecked,
+    claimExhausted: !skipClaimCheck && claimChecked >= claimBudget && available.length === 0 && pending.length > claimChecked,
+    usedDirect: !!usedDirect,
+  };
 }
 
+/** سازگاری — فقط پیام‌های قابل claim (قدیمی→جدید) */
+async function selectReviewablePending(adminId, limit) {
+  const need = Math.min(Math.max(Number(limit) || REVIEW_BATCH_SIZE, 1), 80);
+  try {
+    const list = await listPendingForReviewer(adminId, {
+      scanTotal: 5000,
+      claimBudget: Math.max(need * 4, 48),
+      stopAfterAvailable: need,
+    });
+    return (list.available || []).slice(0, need);
+  } catch (e) {
+    console.error('selectReviewablePending', e);
+    return [];
+  }
+}
 
 export async function hasEligiblePending(adminId) {
   try {
-    const rows = await selectReviewablePending(adminId, 1);
-    return !!(rows && rows.length);
+    const list = await listPendingForReviewer(adminId, {
+      scanTotal: 5000,
+      claimBudget: 40,
+      stopAfterAvailable: 1,
+    });
+    if ((list.available || []).length > 0) return true;
+    // اگر هنوز pending در پنجره هست ولی claim-budget پر شده → محتاطانه true
+    if (list.claimExhausted && (list.all || []).length > 0) return true;
+    if ((list.heldByOthers || 0) > 0 && (list.all || []).length > 0) return true;
+    return false;
   } catch (e) {
     console.error('hasEligiblePending', e);
+    // در خطا خوش‌بینانه true تا صف کاذب خالی اعلام نشود
     return true;
   }
 }
 
 export async function finishReviewBatchIfComplete(adminId, messageId) {
   try {
+    // اکشن واقعی بازبینی → تمدید lease بقیهٔ claimهای batch
+    try {
+      await renewBatchClaimsOnActivity(adminId, messageId);
+    } catch (_e) {}
     const batch = await getReviewBatch(adminId);
     if (!batch) {
       let hasMore = false;
@@ -3830,7 +4405,8 @@ export async function finishReviewBatchIfComplete(adminId, messageId) {
       try {
         hasMore = await hasEligiblePending(adminId);
       } catch (_e) {
-        hasMore = false;
+        // خطا در تشخیص → دکمه بعدی را نشان بده تا صف کاذب خالی نماند
+        hasMore = true;
       }
     }
     return { inBatch: inBatch || complete, complete, hasMore, batch };
@@ -3862,9 +4438,9 @@ export async function adminShiftCard(adminId) {
     minutesLeftMin: null,
   };
   try {
-    const all = (await db.select().from(shifts).all()) || [];
-    for (const s of all) {
-      if (Number(s.adminId ?? s.admin_id) !== Number(adminId)) continue;
+    const rows = (await db.select().from(shifts)
+      .where(eq(shifts.adminId, Number(adminId))).orderBy(asc(shifts.id)).limit(200).all()) || [];
+    for (const s of rows) {
       if (!shiftActiveNow(s, now, pdate)) continue;
       const ck = String((s.channelKey ?? s.channel_key) || '');
       const end = normHm(s.endHm || s.end_hm || '');
@@ -3886,36 +4462,11 @@ export async function adminShiftCard(adminId) {
     console.error('adminShiftCard shifts', e);
   }
   try {
-    const allowed = await allowedReviewChannels(adminId);
-    const allow = Object.create(null);
-    for (const k of allowed || []) {
-      const raw = String(k || '');
-      const nk = normalizeChannelKey(raw) || raw;
-      if (raw) allow[raw] = true;
-      if (nk) allow[nk] = true;
-    }
-    // شمارش سبک pending — همان منبع حقیقت selectReviewablePending
-    let light = [];
-    try {
-      light =
-        (await db
-          .select({ id: messages.id, status: messages.status, channelKey: messages.channelKey })
-          .from(messages)
-          .where(eq(messages.status, 'pending'))
-          .all()) || [];
-    } catch (_e) {
-      try {
-        const allm = (await db.select().from(messages).all()) || [];
-        light = allm.filter(function (m) {
-          return String(m.status) === 'pending';
-        });
-      } catch (_e2) {}
-    }
-    for (const m of light) {
-      const ck = String((m.channelKey ?? m.channel_key) || '');
-      const nk = normalizeChannelKey(ck) || ck;
-      if (isOwner(adminId) || allow[ck] || allow[nk]) out.pendingTotal += 1;
-    }
+    // همان منبع حقیقت صف دریافت
+    const list = await listPendingForReviewer(adminId, { scanTotal: 5000, skipClaimCheck: false });
+    out.pendingTotal = (list.available || []).length;
+    out.pendingAll = (list.all || []).length;
+    out.pendingHeld = Number(list.heldByOthers) || 0;
   } catch (e) {
     console.error('adminShiftCard pending', e);
   }
@@ -3969,9 +4520,10 @@ export async function maybeGreetShiftStart(adminId, chatId) {
   try {
     const now = tehranNow();
     const pdate = periodDateStr(now);
-    const all = (await db.select().from(shifts).all()) || [];
-    const active = all.filter(function (s) {
-      return Number(s.adminId ?? s.admin_id) === Number(adminId) && shiftActiveNow(s, now, pdate);
+    const rows = (await db.select().from(shifts)
+      .where(eq(shifts.adminId, Number(adminId))).orderBy(asc(shifts.id)).limit(200).all()) || [];
+    const active = rows.filter(function (s) {
+      return shiftActiveNow(s, now, pdate);
     });
     if (!active.length) return false;
     let greetedAny = false;
@@ -4099,24 +4651,37 @@ export async function recoverStuckPublishingForReviewer(adminId) {
 
 export async function createReviewBatch(adminId) {
   const lockKey = 'review_batch_lock:' + adminId;
-  const lock = await acquireLock(lockKey);
-  if (!lock) return { status: 'busy' };
+  let lock = await acquireLock(lockKey);
+  if (!lock) {
+    // قفل گیرکردهٔ Serverless را باز کن
+    try {
+      await db.delete(settings).where(eq(settings.key, lockKey)).run();
+    } catch (_e) {}
+    lock = await acquireLock(lockKey);
+    if (!lock) return { status: 'busy' };
+  }
   const t0 = Date.now();
   try {
     try { await recoverStuckPublishingForReviewer(adminId); } catch (_e) {}
     // publishingهای گیرکردهٔ قدیمی را به pending برگردان (هر ادمین)
     try {
       const stuckMs = PUBLISHING_STUCK_MS;
-      let stuck =
+      // فقط از پنجرهٔ اخیر بدون WHERE status (جلوگیری از rows_read limit)
+      let recent =
         (await db
-          .select({ id: messages.id, status: messages.status, reviewedAt: messages.reviewedAt, channelKey: messages.channelKey })
+          .select({
+            id: messages.id,
+            status: messages.status,
+            reviewedAt: messages.reviewedAt,
+            channelKey: messages.channelKey,
+          })
           .from(messages)
-          .where(eq(messages.status, 'publishing'))
           .orderBy(desc(messages.id))
-          .limit(80)
+          .limit(120)
           .all()) || [];
       const nowMs = Date.now();
-      for (const row of stuck) {
+      for (const row of recent) {
+        if (String(row.status || '') !== 'publishing') continue;
         const ra = row.reviewedAt ? new Date(row.reviewedAt).getTime() : 0;
         if (ra && nowMs - ra < stuckMs) continue;
         const id = Number(row.id);
@@ -4147,10 +4712,9 @@ export async function createReviewBatch(adminId) {
     }
     const owner = isOwner(adminId);
     if (!owner) {
-      const slCh = await getActiveSubLeaderChannel(adminId);
       const keys = await activeShiftChannelKeys(adminId);
-      // ساب‌لیدر بدون شیفت هم می‌تواند صف کانال خودش را ببیند
-      if (!slCh && !(keys && keys.length)) {
+      // فقط شیفت فعال تهران — ساب‌لیدر خارج شیفت مجاز نیست
+      if (!(keys && keys.length)) {
         await clearReviewBatch(adminId);
         return { status: 'no_shift' };
       }
@@ -4185,47 +4749,106 @@ export async function createReviewBatch(adminId) {
         });
       }
       if (pendingRows.length) {
-        // تکمیل تا ۱۸ از صف، تا Batch ناقص کوچک گیر نکند
-        try {
-          if (pendingRows.length < REVIEW_BATCH_SIZE) {
-            const have = Object.create(null);
-            for (const r of pendingRows) have[Number(r.id)] = 1;
-            const extra = (await selectReviewablePending(adminId)) || [];
-            for (const m of extra) {
-              if (pendingRows.length >= REVIEW_BATCH_SIZE) break;
-              const mid = Number(m && m.id);
-              if (!mid || have[mid]) continue;
-              if (String(m.status || '') !== 'pending') continue;
-              have[mid] = 1;
-              pendingRows.push(m);
-            }
+        // فقط پیام‌هایی که claim آزاد یا متعلق به همین ادمین است
+        const mine = [];
+        for (const r of pendingRows) {
+          const mid = Number(r.id);
+          if (!mid) continue;
+          try {
+            const held = await getReviewClaim(mid);
+            if (held && Number(held.adminId) !== Number(adminId)) continue;
+            // claim را برای ادامه بررسی تمدید کن
+            await tryClaimReviewMessage(mid, adminId, (pruned.batch && pruned.batch.batchNumber) || 1);
+            mine.push(r);
+          } catch (_e) {
+            mine.push(r);
           }
-        } catch (eFill) {
-          console.error('incomplete topup', eFill);
         }
-        const batch = pruned.batch || (await getReviewBatch(adminId)) || {
-          ids: [],
-          batchNumber: 1,
-          createdAt: Date.now(),
-          periodDate: periodDateStr(),
-        };
-        batch.ids = pendingRows.map((r) => Number(r.id));
-        await saveReviewBatch(adminId, batch);
-        return { status: 'incomplete', batch, messages: pendingRows };
+        pendingRows = mine;
+        // عضویت Batch در حالت incomplete گسترش داده نمی‌شود (جلوگیری از ادغام صف جدید در batch جاری)
+        if (!pendingRows.length) {
+          await clearReviewBatch(adminId);
+        } else {
+          const batch = pruned.batch || (await getReviewBatch(adminId)) || {
+            ids: [],
+            batchNumber: 1,
+            createdAt: Date.now(),
+            periodDate: periodDateStr(),
+          };
+          batch.ids = pendingRows.map((r) => Number(r.id));
+          const idset = Object.create(null);
+          for (const id of batch.ids) idset[Number(id)] = 1;
+          // delivered را فقط برای idهای هنوز در batch نگه دار — پاک‌سازی delivered باعث ارسال تکراری می‌شود
+          batch.delivered = (Array.isArray(batch.delivered) ? batch.delivered : [])
+            .map(Number)
+            .filter(function (id) {
+              return idset[id];
+            });
+          batch.failed = (Array.isArray(batch.failed) ? batch.failed : [])
+            .map(Number)
+            .filter(function (id) {
+              return idset[id];
+            });
+          if (!batch.channelKeys || !batch.channelKeys.length) {
+            try {
+              const chSet = Object.create(null);
+              for (const r of pendingRows) {
+                const raw = String((r.channelKey ?? r.channel_key) || '');
+                const nk = normalizeChannelKey(raw) || raw;
+                if (nk) chSet[nk] = 1;
+              }
+              batch.channelKeys = Object.keys(chSet);
+            } catch (_eCh) {}
+          }
+          await saveReviewBatch(adminId, batch);
+          const delSet = Object.create(null);
+          for (const d of batch.delivered) delSet[Number(d)] = 1;
+          const toSend = pendingRows.filter(function (r) {
+            return !delSet[Number(r.id)];
+          });
+          if (toSend.length) {
+            return {
+              status: 'incomplete',
+              batch: batch,
+              messages: toSend,
+              remainingUndelivered: toSend.length,
+            };
+          }
+          // همهٔ پیام‌های batch قبلاً تحویل شده‌اند یا دیگر pending نیستند
+          // → batch را پاک کن تا batch تازه ساخته شود (رفع گیر بعد از SQLITE)
+          try { await clearReviewBatch(adminId); } catch (_eClr) {}
+          // fall through to create new batch
+        }
       }
       await clearReviewBatch(adminId);
     }
 
-    // حاشیه بیشتر از اندازه Batch تا claim fail باعث empty نشود
-    let candidates = ((await selectReviewablePending(adminId, REVIEW_BATCH_SIZE * 3)) || []).filter(function (m) {
+    // منبع حقیقت واحد: listPendingForReviewer (اسکن ۵۰۰۰ + کانال مجاز + claim)
+    let pool = null;
+    try {
+      pool = await listPendingForReviewer(adminId, {
+        scanTotal: 5000,
+        claimBudget: Math.max(REVIEW_BATCH_SIZE * 5, 60),
+        stopAfterAvailable: REVIEW_BATCH_SIZE * 3,
+      });
+    } catch (ePool) {
+      console.error('createReviewBatch pool', ePool);
+      pool = { all: [], available: [], heldByOthers: 0, byChannel: {}, allowed: [], scanned: 0 };
+    }
+    let candidates = (pool.available || []).filter(function (m) {
       return m && String(m.status || '') === 'pending';
     });
+    // تأیید زنده وضعیت (بدون اسکن دوباره)
     {
       const verified = [];
       for (const m of candidates) {
+        if (verified.length >= REVIEW_BATCH_SIZE * 3) break;
         try {
           const fresh = await getMessageById(Number(m.id));
-          if (fresh && String(fresh.status || '') === 'pending') verified.push(fresh);
+          if (!fresh || String(fresh.status || '') !== 'pending') continue;
+          const held = await getReviewClaim(Number(fresh.id));
+          if (held && Number(held.adminId) !== Number(adminId)) continue;
+          verified.push(fresh);
         } catch (_e) {}
       }
       candidates = verified;
@@ -4239,59 +4862,122 @@ export async function createReviewBatch(adminId) {
       if (!cl.ok) continue;
       claimed.push(m);
     }
-    // تلاش مجدد با آزادسازی اجباری claim روی کاندیدها
+    // تلاش مجدد فقط روی پیام‌های بدون claim معتبر (دیگر claim دیگران را نمی‌دزدیم)
     if (claimed.length < Math.min(REVIEW_BATCH_SIZE, candidates.length) && candidates.length) {
-      batchLog('create_claim_retry', {
+      batchLog('create_claim_retry_soft', {
         adminId: Number(adminId),
         candidates: candidates.length,
         claimed: claimed.length,
       });
       for (const m of candidates) {
+        if (claimed.length >= REVIEW_BATCH_SIZE) break;
         const mid = Number(m.id);
         if (!mid) continue;
-        // اگر همین ادمین قبلاً claim کرده، نگه دار
-        let mine = false;
+        let already = false;
         for (let i = 0; i < claimed.length; i++) {
           if (Number(claimed[i].id) === mid) {
-            mine = true;
+            already = true;
             break;
           }
         }
-        if (mine) continue;
+        if (already) continue;
+        // فقط اگر claim آزاد/منقضی است
         try {
-          await db.delete(settings).where(eq(settings.key, reviewClaimKey(mid))).run();
+          const held = await getReviewClaim(mid);
+          if (held && Number(held.adminId) !== Number(adminId)) continue;
         } catch (_e) {}
-      }
-      claimed = [];
-      for (const m of candidates) {
-        if (claimed.length >= REVIEW_BATCH_SIZE) break;
         const cl2 = await tryClaimReviewMessage(m.id, adminId, batchNumber);
         if (!cl2.ok) continue;
         claimed.push(m);
       }
     }
+    if (!claimed.length && candidates.length) {
+      // تلاش یک‌باره: claimهای یتیم/کهنه را برای همین کاندیدها پاک کن و دوباره claim بزن
+      batchLog('create_claim_purge_retry', {
+        adminId: Number(adminId),
+        candidates: candidates.length,
+      });
+      for (const m of candidates) {
+        const mid = Number(m && m.id);
+        if (!mid) continue;
+        try {
+          const held = await getReviewClaim(mid);
+          if (!held) continue;
+          if (Number(held.adminId) === Number(adminId)) continue;
+          // اگر holder batch ندارد یا پیام در batch او نیست → آزاد
+          let holderBatch = null;
+          try { holderBatch = await getReviewBatch(held.adminId); } catch (_e) {}
+          const ids = (holderBatch && holderBatch.ids) || [];
+          let inB = false;
+          for (let i = 0; i < ids.length; i++) {
+            if (Number(ids[i]) === mid) { inB = true; break; }
+          }
+          if (!inB) {
+            try { await db.delete(settings).where(eq(settings.key, reviewClaimKey(mid))).run(); } catch (_e) {}
+          }
+        } catch (_e) {}
+      }
+      claimed = [];
+      for (const m of candidates) {
+        if (claimed.length >= REVIEW_BATCH_SIZE) break;
+        const cl = await tryClaimReviewMessage(m.id, adminId, batchNumber);
+        if (!cl.ok) continue;
+        claimed.push(m);
+      }
+    }
     if (!claimed.length) {
+      const allN = (pool && pool.all && pool.all.length) || 0;
+      const heldN = (pool && pool.heldByOthers) || 0;
       batchLog('create_empty', {
         adminId: Number(adminId),
         ms: Date.now() - t0,
         candidates: candidates.length,
+        all: allN,
+        held: heldN,
       });
-      if (candidates.length) {
-        return { status: 'held', pendingCount: candidates.length };
+      // اگر pending در پنجره هست ولی همه claim دیگران‌اند → held
+      if (candidates.length || heldN > 0 || (pool && pool.claimExhausted)) {
+        return {
+          status: 'held',
+          pendingCount: candidates.length || heldN || allN || 1,
+        };
       }
       let diag = null;
       try {
-        diag = await diagnoseReviewQueue(adminId);
+        // از همان pool برای تشخیص بدون اسکن دوباره
+        diag = {
+          adminId: Number(adminId),
+          allowed: (pool && pool.allowed) || [],
+          pendingTotal: allN,
+          pendingByAllowed: (pool && pool.byChannel) || {},
+          pendingByChannelSample: (pool && pool.byChannel) || {},
+          available: 0,
+          heldByOthers: heldN,
+          scanned: (pool && pool.scanned) || 0,
+          claimExhausted: !!(pool && pool.claimExhausted),
+          usedDirect: !!(pool && pool.usedDirect),
+          nowHm: (tehranNow() && tehranNow().hm) || '',
+          date: (tehranNow() && tehranNow().date) || '',
+        };
+        try {
+          diag.shiftKeys = (await activeShiftChannelKeys(adminId)) || [];
+        } catch (_e) {
+          diag.shiftKeys = [];
+        }
         batchLog('create_empty_diag', diag);
       } catch (eDiag) {
         console.error('create_empty_diag', eDiag);
       }
       return { status: 'empty', diag: diag };
     }
+    const batchChannelKeys = (pool && pool.allowed && pool.allowed.length)
+      ? pool.allowed.slice()
+      : [];
     const batch = normalizeBatchState({
       ids: claimed.map(function (m) { return Number(m.id); }),
       delivered: [],
       failed: [],
+      channelKeys: batchChannelKeys,
       batchNumber: batchNumber,
       createdAt: Date.now(),
       periodDate: periodDateStr(),
@@ -4332,23 +5018,46 @@ export async function sendReviewBatch(chatId, batch, rows, opts) {
           })
           .filter(Boolean);
 
+  // عضویت Batch ثابت است؛ روی ادامه فقط پیام‌های تحویل‌نشده ارسال می‌شوند
   for (const id of idOrder) {
     if (!id || seen[id]) continue;
     if (live.length >= REVIEW_BATCH_SIZE) break;
+    // ادامه Batch: هرگز پیام قبلاً تحویل‌شده را دوباره نفرست
     if (resumed && alreadyDelivered[id] && !(opts && opts.forceResend)) {
       seen[id] = 1;
       continue;
     }
     try {
       const fresh = await getMessageById(Number(id));
-      if (fresh && String(fresh.status || '') === 'pending') {
+      if (!fresh || String(fresh.status || '') !== 'pending') {
         seen[id] = 1;
-        live.push(fresh);
+        continue;
       }
+      // اگر batch کانال ثابت دارد، فقط همان کانال
+      if (batch.channelKeys && batch.channelKeys.length) {
+        const raw = String((fresh.channelKey ?? fresh.channel_key) || '');
+        const nk = normalizeChannelKey(raw) || raw;
+        let okCh = false;
+        for (let ci = 0; ci < batch.channelKeys.length; ci++) {
+          const ck = String(batch.channelKeys[ci] || '');
+          const cn = normalizeChannelKey(ck) || ck;
+          if (ck === raw || ck === nk || cn === raw || cn === nk) {
+            okCh = true;
+            break;
+          }
+        }
+        if (!okCh) {
+          seen[id] = 1;
+          continue;
+        }
+      }
+      seen[id] = 1;
+      live.push(fresh);
     } catch (_e) {}
   }
 
-  if (adminId && live.length < REVIEW_BATCH_SIZE) {
+  // top-up فقط برای Batch تازه — هرگز روی continuation عضویت را بزرگ نکن
+  if (!resumed && adminId && live.length < REVIEW_BATCH_SIZE) {
     try {
       const more = (await selectReviewablePending(adminId, REVIEW_BATCH_SIZE)) || [];
       for (const m of more) {
@@ -4356,6 +5065,20 @@ export async function sendReviewBatch(chatId, batch, rows, opts) {
         const id = Number(m && m.id);
         if (!id || seen[id] || alreadyDelivered[id]) continue;
         if (String(m.status || '') !== 'pending') continue;
+        if (batch.channelKeys && batch.channelKeys.length) {
+          const raw = String((m.channelKey ?? m.channel_key) || '');
+          const nk = normalizeChannelKey(raw) || raw;
+          let okCh = false;
+          for (let ci = 0; ci < batch.channelKeys.length; ci++) {
+            const ck = String(batch.channelKeys[ci] || '');
+            const cn = normalizeChannelKey(ck) || ck;
+            if (ck === raw || ck === nk || cn === raw || cn === nk) {
+              okCh = true;
+              break;
+            }
+          }
+          if (!okCh) continue;
+        }
         const cl = await tryClaimReviewMessage(id, adminId, batch.batchNumber);
         if (!cl.ok) continue;
         seen[id] = 1;
@@ -4613,6 +5336,55 @@ export async function sendReviewBatch(chatId, batch, rows, opts) {
  * ادمین/ساب‌لیدر: فقط کانال مجاز (شیفت فعال یا اسکوپ ساب‌لیدر بدون شیفت).
  * عضویت در Batch دیگر اجباری نیست — اگر Batch از بین برود دکمه تأیید گیر نکند.
  */
+/** اعتبارسنجی مالکیت claim + version (fencing) */
+export async function validateClaimOwnership(msgId, adminId, expectedVersion) {
+  const id = Number(msgId);
+  const aid = Number(adminId);
+  if (!id || !aid) return { ok: false, code: 'bad' };
+  let claim = null;
+  try {
+    claim = await getReviewClaim(id);
+  } catch (_e) {
+    claim = null;
+  }
+  if (!claim) return { ok: false, code: 'no_claim' };
+  if (Number(claim.adminId) !== aid) return { ok: false, code: 'other_holder', holder: Number(claim.adminId) };
+  if (expectedVersion != null && Number(claim.version) !== Number(expectedVersion)) {
+    return { ok: false, code: 'stale_version', version: Number(claim.version) };
+  }
+  // پیام هنوز pending؟
+  try {
+    const row = await getMessageById(id);
+    if (!row || String(row.status || '') !== 'pending') {
+      return { ok: false, code: 'not_pending' };
+    }
+  } catch (_e) {
+    return { ok: false, code: 'error' };
+  }
+  return { ok: true, claim: claim, version: Number(claim.version) || 1 };
+}
+
+/** تمدید lease برای claimهای batch جاری پس از اکشن واقعی بازبینی */
+export async function renewBatchClaimsOnActivity(adminId, exceptMsgId) {
+  const aid = Number(adminId);
+  if (!aid) return;
+  try {
+    const batch = await getReviewBatch(aid);
+    if (!batch || !batch.ids || !batch.ids.length) return;
+    const except = Number(exceptMsgId) || 0;
+    for (const mid of batch.ids) {
+      if (Number(mid) === except) continue;
+      try {
+        const row = await getMessageById(Number(mid));
+        if (!row || String(row.status || '') !== 'pending') continue;
+        const held = await getReviewClaim(Number(mid));
+        if (!held || Number(held.adminId) !== aid) continue;
+        await tryClaimReviewMessage(Number(mid), aid, batch.batchNumber);
+      } catch (_e) {}
+    }
+  } catch (_e) {}
+}
+
 export async function checkReviewAccess(adminId, row) {
   if (isOwner(adminId)) return { ok: true };
   if (!row) return { ok: false, code: 'missing', text: 'پیام یافت نشد.' };
@@ -4661,6 +5433,17 @@ export async function checkReviewAccess(adminId, row) {
       text: '⛔ این پیام مربوط به کانال شیفت فعلی شما نیست.',
     };
   }
+  // claim فعال متعلق به دیگری → رد (جلوگیری از اکشن روی پیام واگذارشده)
+  try {
+    const held = await getReviewClaim(Number(row.id));
+    if (held && Number(held.adminId) !== Number(adminId)) {
+      return {
+        ok: false,
+        code: 'other_holder',
+        text: 'این پیام به بازبین دیگری واگذار شده است.',
+      };
+    }
+  } catch (_e) {}
   return { ok: true };
 }
 
@@ -4678,13 +5461,14 @@ export async function checkReviewAccess(adminId, row) {
 export async function reserveMessageForPublish(msgId, reviewerId) {
   const id = Number(msgId);
   const rid = Number(reviewerId) || 0;
-  if (!id) return { ok: false, code: 'bad_id' };
+  if (!id || !rid) return { ok: false, code: 'bad_id' };
   try {
+    // فقط از pending → publishing با همین reviewer (اتمی در سطح WHERE)
     await db
       .update(messages)
       .set({
         status: 'publishing',
-        reviewedBy: rid || null,
+        reviewedBy: rid,
         reviewedAt: new Date(),
       })
       .where(and(eq(messages.id, id), eq(messages.status, 'pending')))
@@ -4696,7 +5480,8 @@ export async function reserveMessageForPublish(msgId, reviewerId) {
       return { ok: false, code: 'not_pending', row: row };
     }
     const holder = Number(row.reviewedBy ?? row.reviewed_by) || 0;
-    if (rid && holder && holder !== rid) {
+    // برنده فقط کسی است که reviewedBy اوست — holder خالی پذیرفته نیست
+    if (holder !== rid) {
       return { ok: false, code: 'other_holder', row: row, holder: holder };
     }
     return { ok: true, row: row };
@@ -4723,8 +5508,7 @@ export async function canCompletePublishing(msgId, reviewerId) {
     const holder = Number(row.reviewedBy ?? row.reviewed_by) || 0;
     if (isOwner(rid)) return { ok: true, row: row, holder: holder };
     if (holder && holder === rid) return { ok: true, row: row, holder: holder };
-    // بدون holder — اجازه به کسی که شیفت دارد نمی‌دهیم مگر مالک؛ برای ایمنی فقط holder یا owner
-    if (!holder) return { ok: true, row: row, holder: 0 };
+    // holder خالی یا متعلق به دیگری → رد (جلوگیری از انتشار دوم)
     return { ok: false, code: 'other_holder', row: row, holder: holder };
   } catch (e) {
     console.error('canCompletePublishing', e);
@@ -4736,6 +5520,7 @@ export async function decideMessage(adminId, id, decision, reason) {
   id = Number(id);
   const row = await getMessageById(id);
   if (!row) return { ok: false, code: 'notfound', text: 'پیام پیدا نشد.' };
+  const decideCk = normalizeChannelKey(row.channelKey ?? row.channel_key) || String((row.channelKey ?? row.channel_key) || '');
   const st0 = String(row.status || '');
   if (st0 !== 'pending' && st0 !== 'publishing') {
     return { ok: false, code: 'done', text: 'قبلاً بررسی شده' };
@@ -4778,6 +5563,7 @@ export async function decideMessage(adminId, id, decision, reason) {
     try {
       dropMessageFromAllReviewBatches(id).catch(function () {});
     } catch (_e) {}
+    try { if (decideCk) await syncAutoQueueBusy(decideCk); } catch (_eQB) {}
     return { ok: true, row: row };
   }
 
@@ -4932,11 +5718,15 @@ export async function buildDataAnalysisReport(scope, period, mode) {
     console.error('da shifts', e);
   }
 
-  let allAdmins = [];
-  try {
-    allAdmins = (await db.select().from(channelAdmins).all()) || [];
-  } catch (e) {
-    console.error('da admins', e);
+  const allAdminsByChannel = Object.create(null);
+  for (const key of channelKeys) {
+    try {
+      allAdminsByChannel[key] = (await db.select().from(channelAdmins)
+        .where(eq(channelAdmins.channelKey, String(key))).limit(500).all()) || [];
+    } catch (e) {
+      console.error('da admins', key, e);
+      allAdminsByChannel[key] = [];
+    }
   }
 
   let allMsg = [];
@@ -4966,7 +5756,7 @@ export async function buildDataAnalysisReport(scope, period, mode) {
   // ادمین‌های معتبر فقط از جدول channel_admins
   const validAdminByCh = {};
   const validAdminAll = {};
-  for (const a of allAdmins) {
+  for (const key of channelKeys) for (const a of (allAdminsByChannel[key] || [])) {
     const ck = String(a.channelKey || a.channel_key || '');
     const uid = Number(a.userId != null ? a.userId : a.user_id);
     if (!uid || !scopeSet[ck]) continue;

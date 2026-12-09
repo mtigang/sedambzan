@@ -37,6 +37,7 @@ import {
   ownerReviewInline,
   searchMsgActionsInline,
   feedbackInline,
+  bannedListInline,
   userOpenInline,
   shiftSlotsInline,
   shiftModePickInline,
@@ -100,7 +101,7 @@ import { tehranNow, inRange, hmToMin, periodDateStr, isWorkHours, formatTsJalali
 // normHm via time
 import { resolveUserId, channelMessageLink, channelPublicBase } from 'lib/resolve';
 import { buildShiftBoard, formatShiftBoardMessages, buildOwnerChannelDayReport, formatOwnerChannelDayReport, shiftCalendarDate } from 'lib/owner_analytics';
-import { setBlocked } from 'lib/users';
+import { setBlocked, listBlockedUsers } from 'lib/users';
 import { DB_EXPORT_OWNER_ID, initDbExportJob, processDbExportBatch } from 'lib/db_export';
 import {
   getSubLeaderChannel,
@@ -138,7 +139,13 @@ import {
   isFridayMode,
   setFridayMode,
   isQueueBusyMode,
+  userNeedsFbGate,
+  completeFbGateFeedback,
+  FB_GATE_PROMPT_TEXT,
+  fbGateWriteKeyboard,
+  syncAutoQueueBusy,
   QUEUE_BUSY_TEXT,
+  queueBusyUserText,
   forceJoinNeedGate,
   getForceJoinCampaign,
   getForceJoinHistory,
@@ -165,6 +172,8 @@ import {
   getRole,
   adminChannels,
   addChannelAdmin,
+  recoverAdminsFromHistory,
+  purgeOldestMessages,
   findChannelMessageByInternalId,
   shiftPickChannels,
   normalizeChannelKey,
@@ -199,6 +208,7 @@ import {
   acquireLock,
   releaseLock,
   listAdminsByChannel,
+  listAdminsByChannelPage,
   removeChannelAdmin,
   syncAdminsFromGroup,
   syncAllAdminGroups,
@@ -1114,20 +1124,87 @@ export default async function (message) {
         try {
           const delRes = await deleteChannelMessageSafe(chatIdCh, chMid);
           if (!delRes.ok) {
+            // حذف ناموفق → فقط همان پیام کانال را با متن جایگزین ویرایش کن
+            let edited = false;
+            let editErr = '';
+            try {
+              await api.editMessageText({
+                chat_id: chatIdCh,
+                message_id: chMid,
+                text: 'محتوا حذف شده است',
+              });
+              edited = true;
+            } catch (eEdit) {
+              editErr = String((eEdit && (eEdit.description || eEdit.message)) || eEdit || '').slice(0, 180);
+              console.error('user_del fallback edit', eEdit);
+            }
+            if (edited) {
+              try {
+                await settingSet('user_del_ok:' + userId, String(delCount + 1));
+              } catch (_e) {}
+              await clearState(userId);
+              await api.sendMessage({
+                chat_id: chatId,
+                text:
+                  'حذف مستقیم ممکن نشد؛ محتوای پیام #' +
+                  mid +
+                  ' در کانال با «محتوا حذف شده است» جایگزین شد.\n' +
+                  'سهمیه باقی‌مونده: ' +
+                  (5 - (delCount + 1)) +
+                  ' از ۵',
+                reply_markup: sanitizeMarkup(backKeyboard()),
+              });
+              return;
+            }
             await api.sendMessage({
               chat_id: chatId,
-              text: 'حذف از کانال ممکن نشد 🌬\n' + String(delRes.error || '').slice(0, 250),
+              text:
+                'حذف از کانال ممکن نشد و ویرایش جایگزین هم ناموفق بود 🌬\n' +
+                String(delRes.error || '').slice(0, 120) +
+                (editErr ? '\nویرایش: ' + editErr : ''),
               reply_markup: sanitizeMarkup(backKeyboard()),
             });
             return;
           }
         } catch (eDel) {
           console.error('user_del direct', eDel);
+          let edited = false;
+          let editErr = '';
+          try {
+            await api.editMessageText({
+              chat_id: chatIdCh,
+              message_id: chMid,
+              text: 'محتوا حذف شده است',
+            });
+            edited = true;
+          } catch (eEdit) {
+            editErr = String((eEdit && (eEdit.description || eEdit.message)) || eEdit || '').slice(0, 180);
+            console.error('user_del fallback edit catch', eEdit);
+          }
+          if (edited) {
+            try {
+              await settingSet('user_del_ok:' + userId, String(delCount + 1));
+            } catch (_e) {}
+            await clearState(userId);
+            await api.sendMessage({
+              chat_id: chatId,
+              text:
+                'حذف مستقیم ممکن نشد؛ محتوای پیام #' +
+                mid +
+                ' در کانال با «محتوا حذف شده است» جایگزین شد.\n' +
+                'سهمیه باقی‌مونده: ' +
+                (5 - (delCount + 1)) +
+                ' از ۵',
+              reply_markup: sanitizeMarkup(backKeyboard()),
+            });
+            return;
+          }
           await api.sendMessage({
             chat_id: chatId,
             text:
-              'حذف از کانال ممکن نشد.\n' +
-              String((eDel && (eDel.description || eDel.message)) || eDel).slice(0, 150),
+              'حذف از کانال ممکن نشد و ویرایش جایگزین هم ناموفق بود.\n' +
+              String((eDel && (eDel.description || eDel.message)) || eDel).slice(0, 120) +
+              (editErr ? '\nویرایش: ' + editErr : ''),
             reply_markup: sanitizeMarkup(backKeyboard()),
           });
           return;
@@ -1528,6 +1605,29 @@ if (text === '📝 ارسال پیام') {
         });
         return;
       }
+      try {
+        if (await userNeedsFbGate(userId)) {
+          if (String(text || '').trim().length < 15) {
+            await api.sendMessage({ chat_id: chatId, text: 'حداقل ۱۵ نویسه بنویسید.' });
+            return;
+          }
+          const res = await completeFbGateFeedback(userId, text);
+          if (!res || !res.ok) {
+            await api.sendMessage({
+              chat_id: chatId,
+              text: (res && res.error) || 'ثبت نظر ناموفق بود.',
+            });
+            return;
+          }
+          await clearState(userId);
+          await api.sendMessage({
+            chat_id: chatId,
+            text: '✅ نظرتون ثبت شد.\nحالا می‌تونید پیام کانال رو ارسال کنید.',
+            reply_markup: await roleKb(userId),
+          });
+          return;
+        }
+      } catch (_eGate) {}
       await db.insert(feedback).values({ userId, content: text, status: 'open' }).run();
       await clearState(userId);
       await api.sendMessage({
@@ -1538,6 +1638,33 @@ if (text === '📝 ارسال پیام') {
       /* فیدبک فقط از پنل «پیام کاربران» */
       return;
     }
+
+    if (state?.kind === 'fb_gate' && text) {
+      const body = String(text || '').trim();
+      if (body.length < 15) {
+        await api.sendMessage({
+          chat_id: chatId,
+          text: 'حداقل ۱۵ نویسه بنویسید.',
+        });
+        return;
+      }
+      const res = await completeFbGateFeedback(userId, body);
+      if (!res || !res.ok) {
+        await api.sendMessage({
+          chat_id: chatId,
+          text: (res && res.error) || 'ثبت نظر ناموفق بود.',
+        });
+        return;
+      }
+      await clearState(userId);
+      await api.sendMessage({
+        chat_id: chatId,
+        text: '✅ نظرتون ثبت شد.\nحالا می‌تونید پیام کانال رو ارسال کنید.',
+        reply_markup: await roleKb(userId),
+      });
+      return;
+    }
+
 
     if ((state?.kind === 'user_send' || state?.kind === 'admin_as_user') && text) {
       try {
@@ -1561,6 +1688,19 @@ if (text === '📝 ارسال پیام') {
           });
           return;
         }
+        // کمپین یک‌بارمصرف نظرسنجی
+        if (!owner && state?.kind === 'user_send' && (await userNeedsFbGate(userId))) {
+          try {
+            await setState(userId, 'fb_gate', {});
+          } catch (_e) {}
+          await api.sendMessage({
+            chat_id: chatId,
+            text: FB_GATE_PROMPT_TEXT,
+            reply_markup: sanitizeMarkup(fbGateWriteKeyboard()),
+          });
+          return;
+        }
+
         const v = validateAndFix(message);
         if (!v.ok) {
           await api.sendMessage({
@@ -1576,13 +1716,7 @@ if (text === '📝 ارسال پیام') {
         if (!owner && (await isQueueBusyMode(v.channelKey))) {
           await api.sendMessage({
             chat_id: chatId,
-            text:
-              '⏳ صف «' +
-              chTitle +
-              '» شلوغ است.\n\n' +
-              'مدیریت موقتاً دریافت پیام جدید این کانال را بسته.\n' +
-              'پیام شما ثبت نشد — ربات سالم است.\n' +
-              'کمی بعد دوباره تلاش کنید.',
+            text: queueBusyUserText(chTitle),
             reply_markup: sanitizeMarkup(backKeyboard()),
           });
           return;
@@ -1812,6 +1946,9 @@ if (text === '📝 ارسال پیام') {
               status: 'pending',
             })
             .run();
+          try {
+            await syncAutoQueueBusy(v.channelKey);
+          } catch (_eQB) {}
           // هرگز WHERE user_id روی جدول بزرگ نزن (rows_read limit → «خطا در ارسال»)
           try {
             const lastRows =
@@ -2144,10 +2281,14 @@ let note =
               shifts +
               '\nکانال مجاز بررسی: ' +
               allow +
-              '\nکل pending: ' +
+              '\nکل pending (پنجره): ' +
               (d.pendingTotal != null ? d.pendingTotal : '?') +
-              (byAllow ? '\npending کانال مجاز:' + byAllow : '') +
-              (sample ? '\nتوزیع نمونه اخیر:' + sample : '');
+              '\nقابل دریافت: ' +
+              (d.available != null ? d.available : '?') +
+              '\nدر دست ادمین دیگر: ' +
+              (d.heldByOthers != null ? d.heldByOthers : (d.claimHints != null ? d.claimHints : '?')) +
+              (byAllow ? '\npending کانال:' + byAllow : '') +
+              (sample ? '\nتوزیع نمونه:' + sample : '');
           }
         } catch (_e) {}
         await api.sendMessage({
@@ -2438,7 +2579,7 @@ let note =
         const targets = new Set();
         const ckN = normalizeChannelKey(ck) || String(ck);
         try {
-          const rows = (await db.select().from(channelAdmins).all()) || [];
+          const rows = (await db.select().from(channelAdmins).limit(800).all()) || [];
           for (const r of rows) {
             const rck = normalizeChannelKey(r.channelKey ?? r.channel_key);
             if (String(rck) === String(ckN)) {
@@ -2685,40 +2826,64 @@ let note =
     }
 
 
-    if (owner && text.startsWith('ادمین‌های ')) {
+
+    if (owner && text === '♻️ بازیابی ادمین‌ها از تاریخچه') {
       try {
-        const title = text.replace('ادمین‌های ', '').trim();
-        const entry = Object.values(DEFAULT_CHANNELS).find((c) => c.title === title);
-        if (!entry) {
-          await api.sendMessage({
-            chat_id: chatId,
-            text: 'کانال پیدا نشد: ' + title,
-            reply_markup: ownerKeyboard(),
-          });
-          return;
-        }
-        try {
-          await syncAdminsFromGroup(entry.key);
-        } catch (e) {
-          console.error('sync before list', e);
-        }
-        const ads = await listAdminsByChannel(entry.key);
+        const rec = await recoverAdminsFromHistory();
+        const report = rec.report || {};
+        const errors = report.errors || [];
+        const body =
+          (rec.done ? '✅ بازیابی تاریخچه به پایان رسید.' : '♻️ بازیابی مرحله‌ای انجام شد.') +
+          '\nجفت‌های شناسایی‌شده: ' + (rec.pairs || 0) +
+          '\nثبت جدید: ' + (rec.added || 0) +
+          '\nاز قبل موجود: ' + (rec.already || 0) +
+          '\nناموفق نهایی: ' + (rec.failed || 0) +
+          '\nدر صف ادامه: ' + (report.pending || 0) +
+          (errors.length ? '\nخطاهای این مرحله: ' + errors.slice(0, 5).join(' | ') : '') +
+          (rec.hasMore ? '\n\nبرای ادامه، دکمه زیر را بزنید.' : '\n\nپایان بررسی منابع تاریخی.');
+        await api.sendMessage({
+          chat_id: chatId,
+          text: body,
+          reply_markup: rec.hasMore
+            ? sanitizeMarkup({ inline_keyboard: [[{ text: 'ادامه بازیابی', callback_data: 'admin_recover_next', style: 'primary' }]] })
+            : await roleKb(userId),
+        });
+      } catch (e) {
+        console.error('recoverAdminsFromHistory', e);
+        await api.sendMessage({
+          chat_id: chatId,
+          text: '❌ بازیابی ناموفق بود؛ هیچ داده‌ای حذف نشد.\n' + String((e && e.message) || e).slice(0, 180),
+          reply_markup: await roleKb(userId),
+        });
+      }
+      return;
+    }
+
+    if (owner && text.startsWith('ادمین‌های ')) {
+      const title = text.replace('ادمین‌های ', '').trim();
+      const entry = Object.values(DEFAULT_CHANNELS).find((c) => c.title === title);
+      if (!entry) {
+        await api.sendMessage({ chat_id: chatId, text: 'کانال پیدا نشد: ' + title, reply_markup: ownerKeyboard() });
+        return;
+      }
+      try {
+        const pageData = await listAdminsByChannelPage(entry.key, 0);
+        const admins = pageData.admins || [];
         await api.sendMessage({
           chat_id: chatId,
           text:
-            '👮 ادمین‌های «' +
-            entry.title +
-            '»\nتعداد: ' +
-            ads.length +
-            (ads.length ? '\nروی اسم بزنید تا پیوی باز شود.' : '\n(خالی — همگام‌سازی یا افزودن دستی)'),
-          reply_markup: sanitizeMarkup(adminListInline(ads, entry.key)),
+            '👮 ادمین‌های «' + entry.title + '»\n' +
+            'صفحه ۱ | نمایش ' + admins.length + ' نفر' +
+            (pageData.hasNext ? '\nبرای دیدن بقیه «بعدی» را بزنید.' : ''),
+          reply_markup: sanitizeMarkup(adminListInline(admins, entry.key, 0, pageData.hasNext)),
         });
       } catch (e) {
-        console.error('admin list', e);
+        console.error('admin list page', e);
         await api.sendMessage({
           chat_id: chatId,
-          text: 'خطا در لیست ادمین: ' + (e && e.message ? e.message : String(e)),
-          reply_markup: ownerKeyboard(),
+          text: '⚠️ خواندن فهرست ادمین‌ها ناموفق بود؛ این خطا به معنی خالی بودن فهرست نیست.\n' +
+            String((e && e.message) || e).slice(0, 180),
+          reply_markup: await roleKb(userId),
         });
       }
       return;
@@ -2754,17 +2919,32 @@ let note =
           const res = await addChannelAdmin(id, chKey);
           if (res && res.ok) {
             ok++;
-            details.push('✅ ' + id + (res.reason === 'already' ? ' (از قبل بود)' : ''));
+            details.push(
+              '✅ ' + id +
+                (res.reason === 'already' || res.reason === 'added_or_exists' ? ' (از قبل موجود)' : ' (ثبت شد)') +
+                (res.warning ? ' — هشدار: بروزرسانی نقش کاربر ناموفق بود' : '')
+            );
           } else {
             fail++;
-            details.push('❌ ' + id + ' — ' + ((res && res.reason) || 'خطا'));
+            const why = (res && res.reason) || 'خطا';
+            const fa =
+              why === 'blocked'
+                ? 'کاربر بلاک است'
+                : why === 'bad_args'
+                  ? 'آیدی یا کانال نامعتبر'
+                  : why === 'insert_fail'
+                    ? 'خطا در ثبت دیتابیس — دوباره تلاش کنید'
+                    : why === 'read_fail'
+                      ? 'خواندن دیتابیس ناموفق بود — دوباره تلاش کنید'
+                      : why;
+            details.push('❌ ' + id + ' — ' + fa + ((res && res.detail) ? ' (' + String(res.detail).slice(0, 100) + ')' : ''));
           }
         } catch (e) {
           fail++;
           details.push('❌ ' + id + ' — ' + String((e && e.message) || e).slice(0, 60));
         }
       }
-      await clearState(userId);
+      if (!fail) await clearState(userId);
       await api.sendMessage({
         chat_id: chatId,
         text:
@@ -2774,7 +2954,8 @@ let note =
           ok +
           ' | ❌ ' +
           fail +
-          (details.length ? '\n\n' + details.slice(0, 15).join('\n') : ''),
+          (details.length ? '\n\n' + details.slice(0, 15).join('\n') : '') +
+          (fail ? '\n\nموارد ناموفق را دوباره ارسال کنید؛ مرحله افزودن باز مانده است.' : ''),
         reply_markup: ownerKeyboard(),
       });
       return;
@@ -2859,7 +3040,13 @@ let note =
         } else {
           await api.sendMessage({
             chat_id: chatId,
-            text: '❌ افزودن ناموفق: ' + ((res && res.reason) || 'خطا'),
+            text: '❌ افزودن ناموفق: ' + (
+              (res && res.reason) === 'blocked'
+                ? 'کاربر بلاک است'
+                : (res && res.reason) === 'insert_fail'
+                  ? 'خطا در ثبت دیتابیس — با آیدی عددی دوباره تلاش کنید'
+                  : ((res && res.reason) || 'خطا')
+            ),
             reply_markup: await roleKb(userId),
           });
         }
@@ -2899,12 +3086,15 @@ let note =
         const dateStr = now.date;
         const report = await buildOwnerChannelDayReport(myCh, dateStr);
         const body = await formatOwnerChannelDayReport(report);
+        const parts = Array.isArray(body) ? body : [body];
         const markup = subLeaderShiftDayNavInline(myCh, dateStr, false);
-        await api.sendMessage({
-          chat_id: chatId,
-          text: body.slice(0, 4000),
-          reply_markup: sanitizeMarkup(markup),
-        });
+        for (let pi = 0; pi < parts.length; pi++) {
+          await api.sendMessage({
+            chat_id: chatId,
+            text: String(parts[pi] || '').slice(0, 4000),
+            reply_markup: pi === parts.length - 1 ? sanitizeMarkup(markup) : undefined,
+          });
+        }
       } catch (e) {
         console.error('sl channel shifts', e);
         await api.sendMessage({
@@ -3398,11 +3588,33 @@ let note =
               ],
             });
           }
-          await api.sendMessage({
+          const sentFb = await api.sendMessage({
             chat_id: chatId,
-            text: 'فیدبک #' + row.id + '\nاز: ' + fname + ' (' + row.userId + ')\n\n' + content.replace(/DEL_REQ:\d+\n?/, ''),
+            text:
+              'فیدبک #' +
+              row.id +
+              '\nاز: ' +
+              fname +
+              ' (' +
+              row.userId +
+              ')\n\n' +
+              content.replace(/DEL_REQ:\d+\n?/, '') +
+              '\n\n💡 برای پاسخ، روی همین پیام Reply بزنید و متن را بفرستید.',
             reply_markup: kb,
           });
+          try {
+            const mid = Number(sentFb && (sentFb.message_id || sentFb.messageId));
+            if (mid) {
+              await settingSet(
+                'fb_map:' + chatId + ':' + mid,
+                JSON.stringify({
+                  feedbackId: Number(row.id),
+                  userId: Number(row.userId ?? row.user_id),
+                  at: Date.now(),
+                })
+              );
+            }
+          } catch (_mapE) {}
         }
 
       } catch (e) {
@@ -4231,6 +4443,67 @@ let note =
       return;
     }
 
+    if (owner && state?.kind === 'announce_wait_text_admins' && text) {
+      try {
+        await clearState(userId);
+        const ads = (await db.select().from(channelAdmins).limit(800).all()) || [];
+        const seen = {};
+        const ids = [];
+        for (const a of ads) {
+          const id = Number(a.userId || a.user_id);
+          if (id && !seen[id]) {
+            seen[id] = true;
+            ids.push(id);
+          }
+        }
+        if (!ids.length) {
+          await api.sendMessage({
+            chat_id: chatId,
+            text: 'هیچ ادمینی در channel_admins ثبت نشده است.',
+            reply_markup: await roleKb(userId),
+          });
+          return;
+        }
+        let annEntities = null;
+        try {
+          const raw = message.entities || null;
+          if (Array.isArray(raw) && raw.length) {
+            annEntities = raw.map(function (e) {
+              const o = { type: e.type, offset: e.offset, length: e.length };
+              if (e.url) o.url = e.url;
+              return o;
+            });
+          }
+        } catch (_e) {}
+        let ok = 0;
+        let fail = 0;
+        const body = '📣 اطلاعیه مالک به ادمین‌ها\n\n' + String(text).slice(0, 3500);
+        for (let i = 0; i < ids.length; i++) {
+          try {
+            const payload = { chat_id: ids[i], text: body };
+            if (annEntities) payload.entities = annEntities;
+            await api.sendMessage(payload);
+            ok++;
+          } catch (_e) {
+            fail++;
+          }
+        }
+        await api.sendMessage({
+          chat_id: chatId,
+          text: '✅ ارسال اطلاعیه به ادمین‌ها تمام شد.\nمخاطب: ' + ids.length + '\nموفق: ' + ok + ' / ناموفق: ' + fail,
+          reply_markup: await roleKb(userId),
+        });
+      } catch (e) {
+        console.error('announce_wait_text_admins', e);
+        await api.sendMessage({
+          chat_id: chatId,
+          text: 'خطا در ارسال به ادمین‌ها: ' + String((e && e.message) || e).slice(0, 120),
+          reply_markup: await roleKb(userId),
+        });
+      }
+      return;
+    }
+
     if (owner && state?.kind === 'announce_wait_text' && text) {
       try {
         // حفظ entities (لینک متنی، بولد، …) برای ارسال یکسان به کاربران
@@ -4350,6 +4623,44 @@ let note =
       }
       return;
     }
+
+    
+    if (owner && text === '📋 لیست بن‌شدگان') {
+      try {
+        const banned = await listBlockedUsers(60);
+        if (!banned.length) {
+          await api.sendMessage({
+            chat_id: chatId,
+            text: '📋 هیچ کاربر بن‌شده‌ای نیست.',
+            reply_markup: settingsKeyboard(await isBotOn(), await isFridayMode(), userId),
+          });
+          return;
+        }
+        let textOut = '📋 کاربران بن‌شده (' + banned.length + ')\nروی دکمه «رفع بن» بزنید:\n';
+        for (const u of banned.slice(0, 40)) {
+          const uid = Number(u.userId ?? u.user_id);
+          const name =
+            [u.firstName || u.first_name, u.lastName || u.last_name].filter(Boolean).join(' ') ||
+            (u.username ? '@' + String(u.username).replace(/^@/, '') : '') ||
+            String(uid);
+          textOut += '\n• ' + name + ' | ' + uid;
+        }
+        await api.sendMessage({
+          chat_id: chatId,
+          text: textOut.slice(0, 3500),
+          reply_markup: bannedListInline(banned),
+        });
+      } catch (e) {
+        console.error('ban list', e);
+        await api.sendMessage({
+          chat_id: chatId,
+          text: 'خطا در دریافت لیست بن: ' + ((e && e.message) || e),
+          reply_markup: settingsKeyboard(await isBotOn(), await isFridayMode(), userId),
+        });
+      }
+      return;
+    }
+
 
     if (owner && text === '🚫 بن کاربر') {
       await setState(userId, 'ban_user');
@@ -4662,7 +4973,124 @@ let note =
       return;
     }
 
-    if (owner && text === '📣 اطلاعیه') {
+    
+    if (owner && text === '📸 ثبت اطلاعیه عکس') {
+      try { await clearState(userId); } catch (_e) {}
+      try {
+        await setState(userId, 'media_ann_wait', {});
+      } catch (_e) {}
+      await api.sendMessage({
+        chat_id: chatId,
+        text:
+          '📸 ثبت اطلاعیه عکس برای ارسال انبوه\n\n' +
+          'یک پیام بفرستید که:\n' +
+          '• عکس داشته باشد\n' +
+          '• زیرش کپشن/متن باشد\n\n' +
+          'بعد از ثبت، با «🧪 تست اطلاعیه عکس» برای خودتان تست کنید.',
+        reply_markup: sanitizeMarkup(backKeyboard()),
+      });
+      return;
+    }
+
+    if (owner && state?.kind === 'media_ann_wait') {
+      const photos = message.photo;
+      if (!photos || !photos.length) {
+        await api.sendMessage({
+          chat_id: chatId,
+          text: 'لطفاً یک عکس با کپشن بفرستید (نه فقط متن).',
+          reply_markup: sanitizeMarkup(backKeyboard()),
+        });
+        return;
+      }
+      const fileId = photos[photos.length - 1].file_id;
+      const caption = message.caption != null ? String(message.caption) : (text ? String(text) : '');
+      let entities = null;
+      try {
+        if (message.caption_entities && message.caption_entities.length) {
+          entities = message.caption_entities;
+        }
+      } catch (_e) {}
+      const draft = {
+        fileId: fileId,
+        caption: caption,
+        entities: entities,
+        at: Date.now(),
+        by: userId,
+      };
+      try {
+        await settingSet('media_ann_draft', JSON.stringify(draft));
+      } catch (e) {
+        await api.sendMessage({
+          chat_id: chatId,
+          text: 'خطا در ذخیره پیش‌نویس: ' + String((e && e.message) || e).slice(0, 120),
+          reply_markup: await roleKb(userId),
+        });
+        return;
+      }
+      try { await clearState(userId); } catch (_e) {}
+      const on = await isBotOn();
+      const fri = await isFridayMode();
+      await api.sendMessage({
+        chat_id: chatId,
+        text:
+          '✅ اطلاعیه عکس ثبت شد.\n\n' +
+          '• file_id ذخیره شد\n' +
+          '• طول کپشن: ' +
+          String(caption.length) +
+          ' نویسه\n\n' +
+          'حالا «🧪 تست اطلاعیه عکس» را بزنید تا همان پیام برای خودتان ارسال شود.',
+        reply_markup: settingsKeyboard(on, fri, userId),
+      });
+      return;
+    }
+
+    if (owner && text === '🧪 تست اطلاعیه عکس') {
+      let draft = null;
+      try {
+        const raw = await settingGet('media_ann_draft', '');
+        if (raw) draft = JSON.parse(String(raw));
+      } catch (_e) {}
+      if (!draft || !draft.fileId) {
+        await api.sendMessage({
+          chat_id: chatId,
+          text: 'پیش‌نویسی ثبت نشده. اول «📸 ثبت اطلاعیه عکس» را بزنید و عکس+کپشن بفرستید.',
+          reply_markup: await roleKb(userId),
+        });
+        return;
+      }
+      try {
+        const payload = {
+          chat_id: chatId,
+          photo: draft.fileId,
+        };
+        if (draft.caption) {
+          payload.caption = String(draft.caption).slice(0, 1024);
+          if (draft.entities && Array.isArray(draft.entities) && draft.entities.length) {
+            payload.caption_entities = draft.entities;
+          }
+        }
+        await api.sendPhoto(payload);
+        await api.sendMessage({
+          chat_id: chatId,
+          text:
+            '✅ تست موفق بود — همین عکس+کپشن ذخیره شده و آماده ارسال انبوه است.\n' +
+            'ثبت‌کننده: ' +
+            (draft.by || '—') +
+            '\nزمان: ' +
+            (draft.at ? new Date(draft.at).toISOString() : '—'),
+        });
+      } catch (e) {
+        await api.sendMessage({
+          chat_id: chatId,
+          text:
+            '❌ تست ناموفق:\n' +
+            String((e && (e.description || e.message)) || e).slice(0, 200),
+        });
+      }
+      return;
+    }
+
+if (owner && text === '📣 اطلاعیه') {
       try {
         await clearState(userId);
         let active = [];
@@ -5324,6 +5752,32 @@ if (owner && (text === '⚙️ ابزار ربات' || text === '⚙️ تنظی
       return;
     }
 
+    
+    if (owner && text === '🗑 پاک‌سازی ۱۰هزار پیام اول') {
+      await api.sendMessage({
+        chat_id: chatId,
+        text:
+          '⚠️ هشدار\n\n' +
+          'با تأیید، حداکثر ۱۰٬۰۰۰ رکورد قدیمی جدول messages (از کوچک‌ترین id) برای همیشه حذف می‌شوند.\n' +
+          'این کار برگشت‌ناپذیر است و فقط روی جدول پیام‌ها اثر دارد.\n\n' +
+          'برای ادامه دکمه تأیید را بزنید:',
+        reply_markup: {
+          inline_keyboard: [
+            [
+              {
+                text: '✅ تأیید حذف ۱۰هزار پیام',
+                callback_data: 'purge_msg:confirm',
+                style: 'danger',
+              },
+            ],
+            [{ text: '❌ انصراف', callback_data: 'purge_msg:cancel', style: 'primary' }],
+          ],
+        },
+      });
+      return;
+    }
+
+
     if (owner && text === '🧹 پاک‌سازی صف') {
 
       await api.sendMessage({
@@ -5515,6 +5969,67 @@ if (owner && (text === '⚙️ ابزار ربات' || text === '⚙️ تنظی
         reply_markup: anonMainKeyboard(),
       });
       return;
+    }
+
+
+    
+    // پاسخ فیدبک با Reply مستقیم روی پیام (بدون دکمه)
+    if (
+      owner &&
+      message.reply_to_message &&
+      !state?.kind
+    ) {
+      try {
+        const rtm = message.reply_to_message;
+        const rmid = Number(rtm.message_id || rtm.messageId);
+        if (rmid) {
+          const rawMap = await settingGet('fb_map:' + chatId + ':' + rmid, '');
+          if (rawMap) {
+            let map = null;
+            try {
+              map = JSON.parse(String(rawMap));
+            } catch (_e) {}
+            const fid = map && Number(map.feedbackId);
+            const targetUid = map && Number(map.userId);
+            if (fid && targetUid) {
+              const replyNote = text || message.caption || '(مدیا)';
+              try {
+                await db
+                  .update(feedback)
+                  .set({ status: 'replied', ownerReply: String(replyNote).slice(0, 500) })
+                  .where(eq(feedback.id, fid))
+                  .run();
+              } catch (_e) {}
+              try {
+                await api.sendMessage({
+                  chat_id: targetUid,
+                  text: '💬 پاسخ مدیریت:',
+                });
+                await copyOrSendContent(api, targetUid, message);
+                await api.sendMessage({
+                  chat_id: targetUid,
+                  text: 'با تشکر — مجموعه آرال',
+                });
+              } catch (eSend) {
+                console.error('fb reply-to send', eSend);
+                try {
+                  await api.sendMessage({
+                    chat_id: targetUid,
+                    text: '💬 پاسخ مدیریت:\n\n' + String(replyNote).slice(0, 3000) + '\n\nبا تشکر — مجموعه آرال',
+                  });
+                } catch (_e2) {}
+              }
+              await api.sendMessage({
+                chat_id: chatId,
+                text: '✅ پاسخ برای کاربر ' + targetUid + ' ارسال شد (فیدبک #' + fid + ')',
+              });
+              return;
+            }
+          }
+        }
+      } catch (eFbR) {
+        console.error('fb reply-to', eFbR);
+      }
     }
 
 

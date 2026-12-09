@@ -12,6 +12,8 @@ import {
   isBotOn,
   isFridayMode,
   isQueueBusyMode,
+  userNeedsFbGate,
+  syncAutoQueueBusy,
   isChannelOpen,
   isChannelAdMode,
   activeShiftAdmins,
@@ -25,6 +27,7 @@ import {
   pruneOldestMessageIfOverBudget,
   FRIDAY_MODE_TEXT,
   QUEUE_BUSY_TEXT,
+  queueBusyUserText,
   getUser, findBodyDuplicate,
   rememberUserMessageId,
 } from 'lib/dbutil';
@@ -87,6 +90,24 @@ export async function submitUserMessage(userId, text) {
     } catch (_e) {}
   }
 
+  // کمپین یک‌بارمصرف: نظر اجباری برای ۲۰۰ نفر اول
+  if (!owner) {
+    try {
+      if (await userNeedsFbGate(uid)) {
+        return {
+          ok: false,
+          error:
+            'کاربر عزیز' +
+            String.fromCharCode(10) +
+            'به منظور بهبود خدمات' +
+            String.fromCharCode(10) +
+            'برای ثبت پیام ابتدا انتقادات پیشنهادات خود را ارسال کنید سپس پیام ثبت کنید',
+          code: 'fb_gate',
+        };
+      }
+    } catch (_e) {}
+  }
+
   if (!owner && (await isFridayMode())) {
     return { ok: false, error: FRIDAY_MODE_TEXT || 'امروز جمعه است؛ ارسال پیام ممکن نیست.' };
   }
@@ -111,12 +132,7 @@ export async function submitUserMessage(userId, text) {
   if (!owner && (await isQueueBusyMode(v.channelKey))) {
     return {
       ok: false,
-      error:
-        '⏳ صف «' +
-        chTitle +
-        '» شلوغ است.\n\n' +
-        'پیام شما ثبت نشد — ربات سالم است و فقط ورودی این کانال موقتاً بسته شده.\n' +
-        'کمی بعد دوباره بفرستید.',
+      error: queueBusyUserText(chTitle),
     };
   }
 
@@ -272,6 +288,8 @@ export async function submitUserMessage(userId, text) {
         status: 'pending',
       })
       .run();
+
+    try { await syncAutoQueueBusy(v.channelKey); } catch (_eQB) {}
 
     let msgId = null;
     const lastRows =

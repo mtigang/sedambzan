@@ -1,3 +1,4 @@
+import { listBlockedUsers, setBlocked } from 'lib/users';
 import { normalizeBody, exactBodyKey, bodyIndexSettingKey } from 'lib/validation';
 import { api, db, InputFile } from 'sdk';
 import { eq, and, desc } from 'sdk/db';
@@ -11,6 +12,7 @@ import {
   setFridayMode,
   isBotOn,
   isQueueBusyMode,
+  completeFbGateFeedback,
   setQueueBusyMode,
   setChannelQueueBusy,
   isChannelQueueBusy,
@@ -27,6 +29,7 @@ import {
   getActiveSubLeaderChannel,
   removeChannelAdmin,
   listAdminsByChannel,
+  listAdminsByChannelPage,
   syncAdminsFromGroup,
   postToChannel,
   toBoldHtml,
@@ -39,8 +42,11 @@ import {
   findChannelMessageByInternalId,
   activeShiftAdmins,
   addChannelAdmin,
+  purgeOldestMessages,
+  recoverAdminsFromHistory,
   getRole,
   decideMessage,
+  syncAutoQueueBusy,
   loadUserMessages,
   sendPublishStickerToUser,
   setPublishStickerFileId,
@@ -64,6 +70,9 @@ import {
   getReviewBatch,
   findAdminShiftConflict,
   isChannelSlotTaken,
+  countChannelSlotAdmins,
+  isChannelSlotFull,
+  MAX_ADMINS_PER_SHIFT_SLOT,
   dedupeActiveShifts,
   cancelAllPermanentShifts,
   cancelInvalidShifts,
@@ -197,6 +206,7 @@ import {
   sendDestInline,
   confirmPostInline,
   activeShiftChannelsInline,
+  bannedListInline,
 } from 'lib/keyboards';
 
 async function refreshAllShiftBoards(channelKey, date) {
@@ -559,53 +569,183 @@ export default async function (cq) {
       });
       return;
     }
-if (data.startsWith('ban_user:')) {
+
+    // —— لیست بن / رفع بن ——
+    if (data === 'banlist:refresh' || data === 'noop_ban') {
       if (!isOwner(userId)) {
         await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'فقط مالک', show_alert: true });
         return;
       }
-      const tid = Number(data.split(':')[1]);
-      if (!tid) {
-        await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'نامعتبر', show_alert: true });
-        return;
-      }
-      if (isOwner(tid)) {
-        await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'نمی‌توان مالک را بن کرد', show_alert: true });
+      if (data === 'noop_ban') {
+        await api.answerCallbackQuery({ callback_query_id: cq.id });
         return;
       }
       try {
-        const existing = await db.select().from(users).where(eq(users.userId, tid)).all();
-        if (existing && existing.length) {
-          await db.update(users).set({ blocked: 1 }).where(eq(users.userId, tid)).run();
-        } else {
-          await db
-            .insert(users)
-            .values({
-              userId: tid,
-              role: 'user',
-              started: 0,
-              blocked: 1,
-            })
-            .run();
+        const banned = await listBlockedUsers(60);
+        await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'بروزرسانی' });
+        let textOut = '📋 کاربران بن‌شده (' + banned.length + ')\nروی دکمه «رفع بن» بزنید:';
+        for (const u of banned.slice(0, 40)) {
+          const uid = Number(u.userId ?? u.user_id);
+          const name =
+            [u.firstName || u.first_name, u.lastName || u.last_name].filter(Boolean).join(' ') ||
+            (u.username ? '@' + String(u.username).replace(/^@/, '') : '') ||
+            String(uid);
+          textOut += '\n• ' + name + ' | ' + uid;
         }
-        await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'مسدود شد' });
-        await api.sendMessage({
-          chat_id: cq.message.chat.id,
-          text:
-            '🚫 کاربر ' +
-            tid +
-            ' از ربات مسدود شد.\nدیگر نمی‌تواند پیام بفرستد یا از منوها استفاده کند.',
-        });
+        if (!banned.length) textOut = '📋 هیچ کاربر بن‌شده‌ای نیست.';
+        try {
+          await api.editMessageText({
+            chat_id: cq.message.chat.id,
+            message_id: cq.message.message_id,
+            text: textOut.slice(0, 3500),
+            reply_markup: bannedListInline(banned),
+          });
+        } catch (_e) {
+          await api.sendMessage({
+            chat_id: cq.message.chat.id,
+            text: textOut.slice(0, 3500),
+            reply_markup: bannedListInline(banned),
+          });
+        }
       } catch (e) {
-        console.error('ban_user', e);
+        console.error('banlist refresh', e);
+        await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'خطا', show_alert: true });
+      }
+      return;
+    }
+
+    if (data.startsWith('unban:')) {
+      if (!isOwner(userId)) {
+        await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'فقط مالک', show_alert: true });
+        return;
+      }
+      const tid = Number(data.slice(6));
+      if (!Number.isFinite(tid) || tid <= 0) {
+        await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'آیدی نامعتبر', show_alert: true });
+        return;
+      }
+      try {
+        await setBlocked(tid, false);
+        await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'رفع بن شد', show_alert: true });
+        const banned = await listBlockedUsers(60);
+        let textOut = '📋 کاربران بن‌شده (' + banned.length + ')\nرفع بن «' + tid + '» انجام شد.';
+        for (const u of banned.slice(0, 40)) {
+          const uid = Number(u.userId ?? u.user_id);
+          const name =
+            [u.firstName || u.first_name, u.lastName || u.last_name].filter(Boolean).join(' ') ||
+            (u.username ? '@' + String(u.username).replace(/^@/, '') : '') ||
+            String(uid);
+          textOut += '\n• ' + name + ' | ' + uid;
+        }
+        if (!banned.length) textOut = '✅ رفع بن شد.\n📋 لیست بن خالی است.';
+        try {
+          await api.editMessageText({
+            chat_id: cq.message.chat.id,
+            message_id: cq.message.message_id,
+            text: textOut.slice(0, 3500),
+            reply_markup: bannedListInline(banned),
+          });
+        } catch (_e) {
+          await api.sendMessage({
+            chat_id: cq.message.chat.id,
+            text: '✅ کاربر ' + tid + ' از بن خارج شد.',
+          });
+        }
+      } catch (e) {
+        console.error('unban', e);
         await api.answerCallbackQuery({
           callback_query_id: cq.id,
-          text: 'خطا: ' + String((e && e.message) || e).slice(0, 100),
+          text: 'خطا: ' + ((e && e.message) || e),
           show_alert: true,
         });
       }
       return;
     }
+
+
+if (data.startsWith('ban_uid:') || data.startsWith('ban_uid_yes:') || data.startsWith('ban_uid_no:')) {
+      const parts = data.split(':');
+      const action = parts[0];
+      const tid = Number(parts[1]);
+      if (!tid) {
+        await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'نامعتبر', show_alert: true });
+        return;
+      }
+      if (!isOwner(userId) && action !== 'ban_uid') {
+        // allow non-owner only through ban_msg path
+      }
+      if (action === 'ban_uid') {
+        if (!isOwner(userId)) {
+          await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'فقط مالک', show_alert: true });
+          return;
+        }
+        if (isOwner(tid)) {
+          await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'نمی‌توان مالک را بن کرد', show_alert: true });
+          return;
+        }
+        await api.answerCallbackQuery({ callback_query_id: cq.id });
+        await api.sendMessage({
+          chat_id: cq.message.chat.id,
+          text: '⚠️ تأیید بن کاربر `' + tid + '`؟\nبعد از بن دیگر نمی‌تواند از ربات استفاده کند.',
+          parse_mode: 'Markdown',
+          reply_markup: sanitizeMarkup({
+            inline_keyboard: [
+              [
+                { text: '✅ تأیید بن', callback_data: 'ban_uid_yes:' + tid, style: 'danger' },
+                { text: '❌ انصراف', callback_data: 'ban_uid_no:' + tid, style: 'primary' },
+              ],
+            ],
+          }),
+        });
+        return;
+      }
+      if (action === 'ban_uid_no') {
+        await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'لغو شد' });
+        try {
+          await api.editMessageText({
+            chat_id: cq.message.chat.id,
+            message_id: cq.message.message_id,
+            text: 'بن لغو شد.',
+          });
+        } catch (_e) {}
+        return;
+      }
+      if (action === 'ban_uid_yes') {
+        if (!isOwner(userId)) {
+          await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'فقط مالک', show_alert: true });
+          return;
+        }
+        if (isOwner(tid)) {
+          await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'نمی‌توان مالک را بن کرد', show_alert: true });
+          return;
+        }
+        try {
+          await setBlocked(tid, true);
+          await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'مسدود شد' });
+          try {
+            await api.editMessageText({
+              chat_id: cq.message.chat.id,
+              message_id: cq.message.message_id,
+              text: '🚫 کاربر ' + tid + ' از ربات مسدود شد.',
+            });
+          } catch (_e) {
+            await api.sendMessage({
+              chat_id: cq.message.chat.id,
+              text: '🚫 کاربر ' + tid + ' از ربات مسدود شد.',
+            });
+          }
+        } catch (e) {
+          console.error('ban_uid_yes', e);
+          await api.answerCallbackQuery({
+            callback_query_id: cq.id,
+            text: 'خطا: ' + String((e && e.message) || e).slice(0, 80),
+            show_alert: true,
+          });
+        }
+        return;
+      }
+    }
+
 
     // —— لغو پیام pending توسط خود کاربر ——
     if (data.startsWith('ucancel:')) {
@@ -878,8 +1018,10 @@ if (data.startsWith('ban_user:')) {
       let ads = [];
       try {
         ads = await listAdminsByChannel(ck);
-      } catch (_e) {
-        ads = [];
+      } catch (eList) {
+        console.error('adel_all_ask list', eList);
+        await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'خواندن لیست ناموفق بود؛ حذف لغو شد.', show_alert: true });
+        return;
       }
       const title = (DEFAULT_CHANNELS[ck] && DEFAULT_CHANNELS[ck].title) || ck;
       await api.answerCallbackQuery({ callback_query_id: cq.id });
@@ -925,17 +1067,15 @@ if (data.startsWith('ban_user:')) {
       } catch (_e) {}
       if (ck && DEFAULT_CHANNELS[ck]) {
         try {
-          const ads = await listAdminsByChannel(ck);
+          const pageData = await listAdminsByChannelPage(ck, 0);
           await api.sendMessage({
             chat_id: cq.message.chat.id,
-            text:
-              '👮 ادمین‌های «' +
-              ((DEFAULT_CHANNELS[ck] && DEFAULT_CHANNELS[ck].title) || ck) +
-              '»\nتعداد: ' +
-              ads.length,
-            reply_markup: sanitizeMarkup(adminListInline(ads, ck)),
+            text: '👮 ادمین‌های «' + (DEFAULT_CHANNELS[ck].title || ck) + '»\nصفحه ۱ | نمایش ' + pageData.admins.length + ' نفر',
+            reply_markup: sanitizeMarkup(adminListInline(pageData.admins, ck, 0, pageData.hasNext)),
           });
-        } catch (_e) {}
+        } catch (eList) {
+          await api.sendMessage({ chat_id: cq.message.chat.id, text: '⚠️ خواندن فهرست ناموفق بود: ' + String((eList && eList.message) || eList).slice(0, 140) });
+        }
       }
       return;
     }
@@ -950,35 +1090,33 @@ if (data.startsWith('ban_user:')) {
         await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'کانال نامعتبر', show_alert: true });
         return;
       }
-      await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'در حال حذف…' });
       let ads = [];
       try {
         ads = await listAdminsByChannel(ck);
-      } catch (_e) {
-        ads = [];
+      } catch (eList) {
+        console.error('adel_all_yes list', eList);
+        await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'خواندن لیست ناموفق بود؛ هیچ ادمینی حذف نشد.', show_alert: true });
+        return;
       }
+      await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'در حال حذف…' });
       let ok = 0;
       let fail = 0;
       for (const a of ads) {
         const uid = Number(a.userId || a.user_id);
-        if (!uid) {
-          fail++;
-          continue;
-        }
+        if (!uid) { fail++; continue; }
         try {
-          await removeChannelAdmin(uid, ck);
-          ok++;
+          const result = await removeChannelAdmin(uid, ck);
+          if (result && result.ok) ok++;
+          else fail++;
         } catch (e) {
           console.error('adel_all_yes', uid, e);
           fail++;
         }
       }
-      let left = [];
-      try {
-        left = await listAdminsByChannel(ck);
-      } catch (_e) {
-        left = [];
-      }
+      let pageData = null;
+      let leftReadFailed = false;
+      try { pageData = await listAdminsByChannelPage(ck, 0); }
+      catch (eLeft) { leftReadFailed = true; console.error('adel_all_yes verify', eLeft); }
       const title = (DEFAULT_CHANNELS[ck] && DEFAULT_CHANNELS[ck].title) || ck;
       const body =
         '🗑 حذف همه ادمین‌های «' +
@@ -988,7 +1126,7 @@ if (data.startsWith('ban_user:')) {
         ok +
         (fail ? '\n❌ خطا: ' + fail : '') +
         '\nباقی‌مانده: ' +
-        left.length;
+        (leftReadFailed ? 'نامشخص (خطای خواندن)' : (pageData.admins.length + (pageData.hasNext ? ' یا بیشتر' : '')));
       try {
         await api.editMessageText({
           chat_id: cq.message.chat.id,
@@ -1001,8 +1139,8 @@ if (data.startsWith('ban_user:')) {
       try {
         await api.sendMessage({
           chat_id: cq.message.chat.id,
-          text: '👮 ادمین‌های «' + title + '»\nتعداد: ' + left.length,
-          reply_markup: sanitizeMarkup(adminListInline(left, ck)),
+          text: leftReadFailed ? '⚠️ حذف انجام شد، اما خواندن فهرست باقی‌مانده ناموفق بود.' : '👮 ادمین‌های «' + title + '»\nصفحه ۱ | نمایش ' + pageData.admins.length + ' نفر',
+          reply_markup: leftReadFailed ? { inline_keyboard: [] } : sanitizeMarkup(adminListInline(pageData.admins, ck, 0, pageData.hasNext)),
         });
       } catch (_e) {}
       return;
@@ -1022,7 +1160,29 @@ if (data.startsWith('ban_user:')) {
       return;
     }
 
-    if (data === 'user_goto:send') {
+    if (data === 'fb_gate:start') {
+      const chatIdFb = (cq.message && cq.message.chat && cq.message.chat.id) || userId;
+      try {
+        await api.answerCallbackQuery({ callback_query_id: cq.id });
+      } catch (_e) {}
+      try {
+        await setState(userId, 'fb_gate', {});
+      } catch (_e) {}
+      try {
+        await api.sendMessage({
+          chat_id: chatIdFb,
+          text: 'نظر خود را بنویسید',
+        });
+      } catch (eSend) {
+        console.error('fb_gate:start send', eSend);
+        try {
+          await api.sendMessage({ chat_id: userId, text: 'نظر خود را بنویسید' });
+        } catch (_e2) {}
+      }
+      return;
+    }
+
+if (data === 'user_goto:send') {
       await api.answerCallbackQuery({ callback_query_id: cq.id });
       try {
         await setState(userId, 'user_send', {});
@@ -1167,8 +1327,8 @@ if (data.startsWith('ban_user:')) {
       try {
         page = await loadUserMessagesPage(uid, pageSize, {
           beforeId: beforeId,
-          maxScan: 3500,
-          maxRounds: 6,
+          maxScan: 8000,
+          maxRounds: 12,
         });
       } catch (e) {
         console.error('smsg_user page', e);
@@ -1738,20 +1898,28 @@ if (data.startsWith('ban_user:')) {
       }
       let link = null;
       let mid = null;
+      const ckPub = normalizeChannelKey(row.channelKey || row.channel_key) || (row.channelKey || row.channel_key);
       try {
-        const sent = await api.sendMessage({
-          chat_id: conf.chatId,
-          text: toBoldHtml(row.content),
-          parse_mode: 'HTML',
-        });
-        mid = sent && sent.message_id;
-        if (!mid) throw new Error('message_id خالی');
-        const ckPub = normalizeChannelKey(row.channelKey || row.channel_key) || (row.channelKey || row.channel_key);
-        try {
-          await rememberChannelMessage(ckPub, mid, id);
-        } catch (_e) {}
-        // لینک فقط بعد از message_id واقعی کانال و با resolve (یوزرنیم صحیح)
-        link = await resolveChannelMessageLink(conf.chatId, mid, ckPub);
+        const ref0 = await findChannelMessageByInternalId(id);
+        if (ref0 && ref0.channelMsgId) {
+          mid = Number(ref0.channelMsgId);
+          link = await resolveChannelMessageLink(conf.chatId, mid, ckPub);
+        }
+      } catch (_e) {}
+      try {
+        if (!mid) {
+          const sent = await api.sendMessage({
+            chat_id: conf.chatId,
+            text: toBoldHtml(row.content),
+            parse_mode: 'HTML',
+          });
+          mid = sent && sent.message_id;
+          if (!mid) throw new Error('message_id خالی');
+          try {
+            await rememberChannelMessage(ckPub, mid, id);
+          } catch (_e) {}
+          link = await resolveChannelMessageLink(conf.chatId, mid, ckPub);
+        }
       } catch (e) {
         console.error('search_approve publish', e);
         try {
@@ -1775,11 +1943,15 @@ if (data.startsWith('ban_user:')) {
             reviewedAt: new Date(),
             rejectReason: null,
           })
-          .where(eq(messages.id, id))
+          .where(and(eq(messages.id, id), eq(messages.status, 'publishing')))
           .run();
       } catch (e) {
         console.error('search_approve status', e);
       }
+      try {
+        const ckBusy = normalizeChannelKey(row.channelKey || row.channel_key) || (row.channelKey || row.channel_key);
+        if (ckBusy) await syncAutoQueueBusy(ckBusy);
+      } catch (_eQB) {}
       try {
         const bk = exactBodyKey(row.content);
         if (bk) {
@@ -1913,24 +2085,22 @@ if (data.startsWith('ban_user:')) {
         }
         pendingRow.channelKey = conf.key || ckNorm || pendingRow.channelKey;
 
-        // فقط lookup سبک msgch: — بدون اسکن settings
+        // همیشه قبل از send، نگاشت کانال را چک کن (idempotent — جلوگیری از پست تکراری)
         let mid = null;
         let link = null;
         let alreadyPosted = false;
-        if (st0 === 'publishing') {
-          try {
-            const ref = await findChannelMessageByInternalId(id);
-            if (ref && ref.channelMsgId) {
-              alreadyPosted = true;
-              mid = Number(ref.channelMsgId);
-              link = await resolveChannelMessageLink(
-                conf.chatId,
-                mid,
-                pendingRow.channelKey
-              );
-            }
-          } catch (_e) {}
-        }
+        try {
+          const ref = await findChannelMessageByInternalId(id);
+          if (ref && ref.channelMsgId) {
+            alreadyPosted = true;
+            mid = Number(ref.channelMsgId);
+            link = await resolveChannelMessageLink(
+              conf.chatId,
+              mid,
+              pendingRow.channelKey
+            );
+          }
+        } catch (_e) {}
 
         if (!alreadyPosted) {
           try {
@@ -1969,7 +2139,7 @@ if (data.startsWith('ban_user:')) {
           }
         }
 
-        // approved
+        // approved — فقط از publishing (جلوگیری از race)
         try {
           await db
             .update(messages)
@@ -1979,8 +2149,11 @@ if (data.startsWith('ban_user:')) {
               reviewedAt: new Date(),
               rejectReason: null,
             })
-            .where(eq(messages.id, id))
+            .where(and(eq(messages.id, id), eq(messages.status, 'publishing')))
             .run();
+          try {
+            if (ckNorm) await syncAutoQueueBusy(ckNorm);
+          } catch (_eQB) {}
         } catch (e) {
           console.error('approve status', e);
           try {
@@ -2043,6 +2216,7 @@ if (data.startsWith('ban_user:')) {
         return;
       }
       const dec = await decideMessage(userId, id, 'reject', 'رد مالک');
+      // syncAutoQueueBusy داخل decideMessage
       if (!dec.ok) {
         await api.answerCallbackQuery({ callback_query_id: cq.id, text: dec.text, show_alert: true });
         return;
@@ -2065,6 +2239,194 @@ if (data.startsWith('ban_user:')) {
       await api.sendMessage({
         chat_id: cq.message.chat.id,
         text: '🔴 #' + id + ' رد شد.',
+      });
+      return;
+    }
+
+
+    // بن از روی پیام در حال بررسی — با تأیید
+    if (data.startsWith('ban_msg:') || data.startsWith('ban_msg_yes:') || data.startsWith('ban_msg_no:')) {
+      const parts = data.split(':');
+      const action = parts[0];
+      const id = Number(parts[1]);
+      if (!id) {
+        await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'شناسه نامعتبر', show_alert: true });
+        return;
+      }
+      let rows = [];
+      try {
+        rows = (await db.select().from(messages).where(eq(messages.id, id)).all()) || [];
+      } catch (e) {
+        await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'خطای دیتابیس', show_alert: true });
+        return;
+      }
+      const row = rows[0];
+      if (!row) {
+        await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'پیام پیدا نشد', show_alert: true });
+        return;
+      }
+      try {
+        const acc = await checkReviewAccess(userId, row);
+        if (!acc.ok) {
+          await api.answerCallbackQuery({ callback_query_id: cq.id, text: acc.text || 'دسترسی ندارید', show_alert: true });
+          return;
+        }
+      } catch (_e) {
+        if (!isOwner(userId)) {
+          await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'دسترسی ندارید', show_alert: true });
+          return;
+        }
+      }
+      const targetUid = Number(row.userId ?? row.user_id);
+      if (!targetUid) {
+        await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'کاربر نامعتبر', show_alert: true });
+        return;
+      }
+      if (isOwner(targetUid)) {
+        await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'نمی‌توان مالک را بن کرد', show_alert: true });
+        return;
+      }
+
+      if (action === 'ban_msg') {
+        await api.answerCallbackQuery({ callback_query_id: cq.id });
+        await api.sendMessage({
+          chat_id: cq.message.chat.id,
+          text:
+            '⚠️ تأیید بن کاربر `' +
+            targetUid +
+            '`؟\n' +
+            'پیام #' +
+            id +
+            ' هم رد می‌شود.\n' +
+            'اگر مطمئن نیستید انصراف بزنید.',
+          parse_mode: 'Markdown',
+          reply_markup: sanitizeMarkup({
+            inline_keyboard: [
+              [
+                { text: '✅ تأیید بن', callback_data: 'ban_msg_yes:' + id, style: 'danger' },
+                { text: '❌ انصراف', callback_data: 'ban_msg_no:' + id, style: 'primary' },
+              ],
+            ],
+          }),
+        });
+        return;
+      }
+      if (action === 'ban_msg_no') {
+        await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'لغو شد' });
+        try {
+          await api.editMessageText({
+            chat_id: cq.message.chat.id,
+            message_id: cq.message.message_id,
+            text: 'بن لغو شد.',
+          });
+        } catch (_e) {}
+        return;
+      }
+      if (action === 'ban_msg_yes') {
+        try {
+          await setBlocked(targetUid, true);
+        } catch (e) {
+          await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'بن ناموفق', show_alert: true });
+          return;
+        }
+        try {
+          if (String(row.status) === 'pending') {
+            await decideMessage(userId, id, 'reject', 'بن کاربر توسط بررسی‌کننده');
+          }
+        } catch (_e) {}
+        try {
+          await api.editMessageReplyMarkup({
+            chat_id: cq.message.chat.id,
+            message_id: cq.message.message_id,
+            reply_markup: { inline_keyboard: [] },
+          });
+        } catch (_e) {}
+        try {
+          await api.editMessageText({
+            chat_id: cq.message.chat.id,
+            message_id: cq.message.message_id,
+            text: '🚫 کاربر ' + targetUid + ' بن شد (پیام #' + id + ').',
+          });
+        } catch (_e) {}
+        await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'کاربر بن شد' });
+
+        let adminName = String(userId);
+        try {
+          const au = await getUser(userId);
+          if (au) {
+            adminName =
+              [au.firstName || au.first_name, au.lastName || au.last_name].filter(Boolean).join(' ') ||
+              adminName;
+            if (au.username) adminName += ' @' + String(au.username).replace(/^@/, '');
+          }
+        } catch (_e) {}
+        const ck = String(row.channelKey || row.channel_key || '');
+        const chTitle =
+          (DEFAULT_CHANNELS[ck] && DEFAULT_CHANNELS[ck].title) || ck || '—';
+        const notifyText =
+          'ادمین (' +
+          userId +
+          ' و ' +
+          adminName +
+          ') در حال بررسی پیام #' +
+          id +
+          ' از چنل (' +
+          chTitle +
+          ') کاربر فرستنده را از ربات بن کرد';
+        const banKb = sanitizeMarkup({
+          inline_keyboard: [
+            [{ text: 'مشاهده پیام', callback_data: 'view_ban_msg:' + id, style: 'success' }],
+          ],
+        });
+        for (const oid of OWNER_IDS || []) {
+          try {
+            await api.sendMessage({
+              chat_id: Number(oid),
+              text: notifyText,
+              reply_markup: banKb,
+            });
+          } catch (_e) {}
+        }
+        return;
+      }
+    }
+
+
+    if (data.startsWith('view_ban_msg:')) {
+      const id = Number(data.split(':')[1]);
+      if (!isOwner(userId)) {
+        await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'فقط مالک', show_alert: true });
+        return;
+      }
+      let rows = [];
+      try {
+        rows = (await db.select().from(messages).where(eq(messages.id, id)).all()) || [];
+      } catch (_e) {}
+      const row = rows[0];
+      if (!row) {
+        await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'پیام پیدا نشد', show_alert: true });
+        return;
+      }
+      await api.answerCallbackQuery({ callback_query_id: cq.id });
+      const ck = String(row.channelKey || row.channel_key || '');
+      const chTitle =
+        (DEFAULT_CHANNELS[ck] && DEFAULT_CHANNELS[ck].title) || ck || '—';
+      const body = String(row.content || '').slice(0, 3500);
+      const st = String(row.status || '');
+      const uid = Number(row.userId ?? row.user_id);
+      await api.sendMessage({
+        chat_id: cq.message.chat.id,
+        text:
+          '📝 پیام #' +
+          id +
+          '\nکانال: ' +
+          chTitle +
+          '\nکاربر: ' +
+          uid +
+          '\nوضعیت: ' +
+          st +
+          '\n━━━━━━━━━━━━\n' +
+          body,
       });
       return;
     }
@@ -2210,8 +2572,12 @@ if (data.startsWith('reject_menu:')) {
           const d = res.diag;
           if (d) {
             extra =
-              '\n\nکل pending: ' +
+              '\n\nکل pending (پنجره): ' +
               (d.pendingTotal != null ? d.pendingTotal : '?') +
+              '\nقابل دریافت: ' +
+              (d.available != null ? d.available : '?') +
+              '\nدر دست ادمین دیگر: ' +
+              (d.heldByOthers != null ? d.heldByOthers : '?') +
               '\nکانال مجاز: ' +
               ((d.allowed || []).join(', ') || '—');
             const pba = d.pendingByAllowed || {};
@@ -2239,7 +2605,41 @@ if (data.startsWith('reject_menu:')) {
         return;
       }
       if (res.status === 'incomplete') {
-        await sendReviewBatch(cq.message.chat.id, res.batch, res.messages, { adminId: userId, resumed: true });
+        let sendRes = null;
+        try {
+          sendRes = await sendReviewBatch(cq.message.chat.id, res.batch, res.messages, {
+            adminId: userId,
+            resumed: true,
+          });
+        } catch (eSend) {
+          console.error('owner send incomplete', eSend);
+        }
+        if (sendRes && sendRes.sent) return;
+        // batch گیر کرده — پاک و از نو (مثل مسیر ادمین)
+        try {
+          await clearReviewBatch(userId);
+        } catch (_e) {}
+        try {
+          const res2 = await createReviewBatch(userId);
+          if (res2.status === 'created' || res2.status === 'incomplete') {
+            await sendReviewBatch(cq.message.chat.id, res2.batch, res2.messages, {
+              adminId: userId,
+              resumed: false,
+            });
+          } else if (res2.status === 'empty') {
+            await api.sendMessage({
+              chat_id: cq.message.chat.id,
+              text: '📭 پیام pending بیشتری نیست.',
+            });
+          } else if (res2.status === 'held') {
+            await api.sendMessage({
+              chat_id: cq.message.chat.id,
+              text: '⏳ پیام‌ها claim شده‌اند. چند دقیقه بعد دوباره تلاش کنید.',
+            });
+          }
+        } catch (e2) {
+          console.error('owner recreate batch', e2);
+        }
         return;
       }
       await sendReviewBatch(cq.message.chat.id, res.batch, res.messages, { adminId: userId, resumed: false });
@@ -2329,7 +2729,7 @@ if (data.startsWith('reject_menu:')) {
 
         let reqShift = null;
         try {
-          const all = (await db.select().from(shifts).all()) || [];
+          const all = (await db.select().from(shifts).where(eq(shifts.status, 'active')).limit(500).all()) || [];
           for (const s of all) {
             if (Number(s.adminId ?? s.admin_id) !== Number(requesterId)) continue;
             if (normalizeChannelKey(s.channelKey ?? s.channel_key) !== ck) continue;
@@ -2524,16 +2924,32 @@ if (data === 'review_next' || data.startsWith('review_next:')) {
           await clearReviewBatch(userId);
         } catch (_e2) {}
       }
-      // want فقط هشدار دکمه خیلی قدیمی — مانع ساخت Batch جدید نشود
+      // اعتبارسنجی callback کهنه: اگر Batch فعال با شماره دیگر هنوز pending دارد → فقط resume
       if (want != null) {
         try {
           const cur = await getReviewBatch(userId);
-          if (cur && Number(cur.batchNumber) && Number(cur.batchNumber) !== want) {
-            // نادیده بگیر و Batch تازه بساز
+          if (cur && Array.isArray(cur.ids) && cur.ids.length && Number(cur.batchNumber) && Number(cur.batchNumber) !== want) {
+            const stillMsgs = [];
+            for (const mid of cur.ids) {
+              try {
+                const rows = await db.select().from(messages).where(eq(messages.id, Number(mid))).all();
+                if (rows && rows[0] && String(rows[0].status || '') === 'pending') stillMsgs.push(rows[0]);
+              } catch (_e) {}
+            }
+            if (stillMsgs.length) {
+              try { await clearReviewUiMessages(userId, cq.message.chat.id); } catch (_e) {}
+              await sendReviewBatch(cq.message.chat.id, cur, stillMsgs, {
+                adminId: userId,
+                resumed: true,
+              });
+              return;
+            }
+            // batch شماره‌دار کهنه بدون pending → پاک و ادامه برای batch جدید
+            try { await clearReviewBatch(userId); } catch (_e) {}
           }
         } catch (_e) {}
       }
-                  try {
+      try {
         await clearReviewUiMessages(userId, cq.message.chat.id);
       } catch (_e) {}
       try {
@@ -2542,7 +2958,7 @@ if (data === 'review_next' || data.startsWith('review_next:')) {
           message_id: cq.message.message_id,
         });
       } catch (_e) {}
-const res = await createReviewBatch(userId);
+      const res = await createReviewBatch(userId);
       if (res.status === 'no_shift') {
         await api.sendMessage({ chat_id: cq.message.chat.id, text: '❌ شیفت شما تمام شده است.' });
         return;
@@ -2553,7 +2969,42 @@ const res = await createReviewBatch(userId);
       }
       if (res.status === 'incomplete') {
         /* answered early */
-        await sendReviewBatch(cq.message.chat.id, res.batch, res.messages, { adminId: userId, resumed: true });
+        let sendRes = null;
+        try {
+          sendRes = await sendReviewBatch(cq.message.chat.id, res.batch, res.messages, {
+            adminId: userId,
+            resumed: true,
+          });
+        } catch (eSend) {
+          console.error('batch_next incomplete send', eSend);
+        }
+        if (sendRes && sendRes.sent) return;
+        try {
+          await clearReviewBatch(userId);
+        } catch (_e) {}
+        try {
+          const res2 = await createReviewBatch(userId);
+          if (res2.status === 'created' || res2.status === 'incomplete') {
+            await sendReviewBatch(cq.message.chat.id, res2.batch, res2.messages, {
+              adminId: userId,
+              resumed: false,
+            });
+          } else if (res2.status === 'empty') {
+            await api.sendMessage({
+              chat_id: cq.message.chat.id,
+              text: '📭 پیام pending بیشتری برای شیفت شما نیست.',
+            });
+          } else if (res2.status === 'held') {
+            await api.sendMessage({
+              chat_id: cq.message.chat.id,
+              text: '⏳ پیام‌ها در حال بررسی توسط ادمین دیگر هستند. چند دقیقه بعد دوباره بزنید.',
+            });
+          } else if (res2.status === 'no_shift') {
+            await api.sendMessage({ chat_id: cq.message.chat.id, text: '❌ شیفت شما تمام شده است.' });
+          }
+        } catch (e2) {
+          console.error('batch_next recreate', e2);
+        }
         return;
       }
       if (res.status === 'empty') {
@@ -2712,31 +3163,61 @@ const res = await createReviewBatch(userId);
     }
 
 
+    if (data.startsWith('alist:')) {
+      if (!isOwner(userId)) {
+        await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'فقط مالک', show_alert: true });
+        return;
+      }
+      const parts = data.split(':');
+      const ck = parts[1] || '';
+      const page = Math.max(0, Math.floor(Number(parts[2]) || 0));
+      if (!DEFAULT_CHANNELS[ck]) {
+        await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'کانال نامعتبر', show_alert: true });
+        return;
+      }
+      try {
+        const pageData = await listAdminsByChannelPage(ck, page);
+        await api.answerCallbackQuery({ callback_query_id: cq.id });
+        await api.editMessageText({
+          chat_id: cq.message.chat.id,
+          message_id: cq.message.message_id,
+          text: '👮 ادمین‌های «' + (DEFAULT_CHANNELS[ck].title || ck) + '»\nصفحه ' + (page + 1) + ' | نمایش ' + pageData.admins.length + ' نفر',
+          reply_markup: sanitizeMarkup(adminListInline(pageData.admins, ck, page, pageData.hasNext)),
+        });
+      } catch (e) {
+        console.error('admin list page', e);
+        await api.answerCallbackQuery({
+          callback_query_id: cq.id,
+          text: 'خطا در خواندن صفحه: ' + String((e && e.message) || e).slice(0, 100),
+          show_alert: true,
+        });
+      }
+      return;
+    }
+
     if (data.startsWith('adel:')) {
       if (!isOwner(userId)) {
         await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'فقط مالک', show_alert: true });
         return;
       }
       const parts = data.split(':');
-      const channelKey = parts[1];
-      const tid = parts[2];
+      const ck = parts[1] || '';
+      const uid = Number(parts[2]);
+      const page = Math.max(0, Math.floor(Number(parts[3]) || 0));
+      if (!DEFAULT_CHANNELS[ck] || !Number.isSafeInteger(uid) || uid <= 0) {
+        await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'اطلاعات نامعتبر', show_alert: true });
+        return;
+      }
+      let display = String(uid);
+      try { display = displayName(await getUser(uid), uid); } catch (_e) {}
       await api.answerCallbackQuery({ callback_query_id: cq.id });
-      let adminName = String(tid);
-      try {
-        const u = await getUser(Number(tid));
-        adminName = displayName(u, tid);
-      } catch (_) {}
       await api.sendMessage({
         chat_id: cq.message.chat.id,
-        text: 'آیا از حذف ادمین «' + adminName + '» مطمئن هستید؟',
-        reply_markup: sanitizeMarkup({
-          inline_keyboard: [
-            [
-              { text: 'تأیید حذف', callback_data: 'adel_yes:' + channelKey + ':' + tid, style: 'danger' },
-              { text: 'انصراف', callback_data: 'adel_no:' + channelKey, style: 'primary' },
-            ],
-          ],
-        }),
+        text: 'آیا از حذف ادمین «' + display + '» مطمئن هستید؟',
+        reply_markup: sanitizeMarkup({ inline_keyboard: [[
+          { text: 'تأیید حذف', callback_data: 'adel_yes:' + ck + ':' + uid + ':' + page, style: 'danger' },
+          { text: 'انصراف', callback_data: 'adel_no:' + ck + ':' + page, style: 'primary' },
+        ]] }),
       });
       return;
     }
@@ -2747,32 +3228,34 @@ const res = await createReviewBatch(userId);
         return;
       }
       const parts = data.split(':');
-      const channelKey = parts[1];
-      const tid = parts[2];
-      await removeChannelAdmin(Number(tid), channelKey);
-      const ads = await listAdminsByChannel(channelKey);
-      await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'حذف شد' });
+      const ck = parts[1] || '';
+      const uid = Number(parts[2]);
+      let page = Math.max(0, Math.floor(Number(parts[3]) || 0));
+      const result = await removeChannelAdmin(uid, ck);
+      if (!result || !result.ok) {
+        await api.answerCallbackQuery({
+          callback_query_id: cq.id,
+          text: 'حذف ناموفق: ' + String((result && (result.detail || result.reason)) || 'خطای دیتابیس').slice(0, 100),
+          show_alert: true,
+        });
+        return;
+      }
       try {
+        let pageData = await listAdminsByChannelPage(ck, page);
+        if (!pageData.admins.length && page > 0) {
+          page--;
+          pageData = await listAdminsByChannelPage(ck, page);
+        }
+        await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'حذف شد' });
         await api.editMessageText({
           chat_id: cq.message.chat.id,
           message_id: cq.message.message_id,
-          text:
-            '👮 ادمین‌های «' +
-            (DEFAULT_CHANNELS[channelKey]?.title || channelKey) +
-            '»\nتعداد: ' +
-            ads.length,
-          reply_markup: sanitizeMarkup(adminListInline(ads, channelKey)),
+          text: '👮 ادمین‌های «' + (DEFAULT_CHANNELS[ck]?.title || ck) + '»\nصفحه ' + (page + 1) + ' | نمایش ' + pageData.admins.length + ' نفر',
+          reply_markup: sanitizeMarkup(adminListInline(pageData.admins, ck, page, pageData.hasNext)),
         });
-      } catch (_) {
-        await api.sendMessage({
-          chat_id: cq.message.chat.id,
-          text:
-            '👮 ادمین‌های «' +
-            (DEFAULT_CHANNELS[channelKey]?.title || channelKey) +
-            '»\nتعداد: ' +
-            ads.length,
-          reply_markup: sanitizeMarkup(adminListInline(ads, channelKey)),
-        });
+      } catch (e) {
+        console.error('refresh admins after delete', e);
+        await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'حذف شد؛ اما به‌روزرسانی فهرست ناموفق بود.', show_alert: true });
       }
       return;
     }
@@ -2782,21 +3265,21 @@ const res = await createReviewBatch(userId);
         await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'فقط مالک', show_alert: true });
         return;
       }
-      const channelKey = data.split(':')[1];
-      const ads = await listAdminsByChannel(channelKey);
-      await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'لغو شد' });
+      const parts = data.split(':');
+      const ck = parts[1] || '';
+      const page = Math.max(0, Math.floor(Number(parts[2]) || 0));
       try {
+        const pageData = await listAdminsByChannelPage(ck, page);
+        await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'لغو شد' });
         await api.editMessageText({
           chat_id: cq.message.chat.id,
           message_id: cq.message.message_id,
-          text:
-            '👮 ادمین‌های «' +
-            (DEFAULT_CHANNELS[channelKey]?.title || channelKey) +
-            '»\nتعداد: ' +
-            ads.length,
-          reply_markup: sanitizeMarkup(adminListInline(ads, channelKey)),
+          text: '👮 ادمین‌های «' + (DEFAULT_CHANNELS[ck]?.title || ck) + '»\nصفحه ' + (page + 1) + ' | نمایش ' + pageData.admins.length + ' نفر',
+          reply_markup: sanitizeMarkup(adminListInline(pageData.admins, ck, page, pageData.hasNext)),
         });
-      } catch (_) {}
+      } catch (e) {
+        await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'خواندن فهرست ناموفق بود.', show_alert: true });
+      }
       return;
     }
 
@@ -3609,9 +4092,10 @@ const res = await createReviewBatch(userId);
     }
 
     if (data.startsWith('shift_full|') || data.startsWith('shift_full:')) {
+      // کیبورد قدیمی ممکن است هنوز shift_full بفرستد — دیگر مسدود نیست
       await api.answerCallbackQuery({
         callback_query_id: cq.id,
-        text: 'این شیفت پر است',
+        text: 'این بازه توسط ادمین دیگری هم برداشته شده؛ شما هم می‌توانید بردارید. لیست را یک‌بار رفرش کنید.',
         show_alert: true,
       });
       return;
@@ -3896,19 +4380,27 @@ if (data.startsWith('shift_cancel|') || data.startsWith('shift_cancel:')) {
         await api.answerCallbackQuery({ callback_query_id: cq.id });
         const report = await buildOwnerChannelDayReport(channelKey, dateStr);
         const text = await formatOwnerChannelDayReport(report);
+        const parts = Array.isArray(text) ? text : [text];
         const markup = subLeaderShiftDayNavInline(channelKey, dateStr, canNext);
         try {
           await api.editMessageText({
             chat_id: cq.message.chat.id,
             message_id: cq.message.message_id,
-            text: text.slice(0, 4000),
-            reply_markup: sanitizeMarkup(markup),
+            text: String(parts[0] || '').slice(0, 4000),
+            reply_markup: parts.length === 1 ? sanitizeMarkup(markup) : undefined,
           });
         } catch (_e) {
           await api.sendMessage({
             chat_id: cq.message.chat.id,
-            text: text.slice(0, 4000),
-            reply_markup: sanitizeMarkup(markup),
+            text: String(parts[0] || '').slice(0, 4000),
+            reply_markup: parts.length === 1 ? sanitizeMarkup(markup) : undefined,
+          });
+        }
+        for (let pi = 1; pi < parts.length; pi++) {
+          await api.sendMessage({
+            chat_id: cq.message.chat.id,
+            text: String(parts[pi] || '').slice(0, 4000),
+            reply_markup: pi === parts.length - 1 ? sanitizeMarkup(markup) : undefined,
           });
         }
       } catch (e) {
@@ -3962,7 +4454,7 @@ if (data.startsWith('shift_cancel|') || data.startsWith('shift_cancel:')) {
               .all()) || [];
         } catch (e1) {
           try {
-            const all = (await db.select().from(shifts).all()) || [];
+            const all = (await db.select().from(shifts).where(eq(shifts.status, 'active')).limit(500).all()) || [];
             rows = all.filter(function (s) {
               return (
                 String(s.channelKey || s.channel_key || '') === String(channelKey) &&
@@ -4085,19 +4577,27 @@ if (data.startsWith('shift_cancel|') || data.startsWith('shift_cancel:')) {
         await api.answerCallbackQuery({ callback_query_id: cq.id });
         const report = await buildOwnerChannelDayReport(channelKey, dateStr);
         const text = await formatOwnerChannelDayReport(report);
+        const parts = Array.isArray(text) ? text : [text];
         const markup = ownerShiftDayNavInline(channelKey, dateStr, canNext);
         try {
           await api.editMessageText({
             chat_id: cq.message.chat.id,
             message_id: cq.message.message_id,
-            text: text.slice(0, 4000),
-            reply_markup: sanitizeMarkup(markup),
+            text: String(parts[0] || '').slice(0, 4000),
+            reply_markup: parts.length === 1 ? sanitizeMarkup(markup) : undefined,
           });
         } catch (_e) {
           await api.sendMessage({
             chat_id: cq.message.chat.id,
-            text: text.slice(0, 4000),
-            reply_markup: sanitizeMarkup(markup),
+            text: String(parts[0] || '').slice(0, 4000),
+            reply_markup: parts.length === 1 ? sanitizeMarkup(markup) : undefined,
+          });
+        }
+        for (let pi = 1; pi < parts.length; pi++) {
+          await api.sendMessage({
+            chat_id: cq.message.chat.id,
+            text: String(parts[pi] || '').slice(0, 4000),
+            reply_markup: pi === parts.length - 1 ? sanitizeMarkup(markup) : undefined,
           });
         }
       } catch (e) {
@@ -4149,7 +4649,7 @@ if (data.startsWith('shift_cancel|') || data.startsWith('shift_cancel:')) {
           (DEFAULT_CHANNELS[channelKey] && DEFAULT_CHANNELS[channelKey].title) || channelKey;
         let all = [];
         try {
-          all = (await db.select().from(shifts).all()) || [];
+          all = (await db.select().from(shifts).where(eq(shifts.status, 'active')).limit(500).all()) || [];
         } catch (e) {
           console.error('own_shift_list ch select', e);
           await api.sendMessage({
@@ -4347,7 +4847,7 @@ if (data.startsWith('shift_cancel|') || data.startsWith('shift_cancel:')) {
           return;
         }
       }
-      const all = (await db.select().from(shifts).all()) || [];
+      const all = (await db.select().from(shifts).where(eq(shifts.status, 'active')).limit(500).all()) || [];
       const today = all.filter(function (s) {
         if (String(s.status) !== 'active') return false;
         if (
@@ -4678,20 +5178,148 @@ if (data.startsWith('own_shift:')) {
 
 
 
+    if (data === 'admin_recover_next') {
+      if (!isOwner(userId)) {
+        await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'فقط مالک', show_alert: true });
+        return;
+      }
+      await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'در حال ادامه بازیابی…' });
+      try {
+        const rec = await recoverAdminsFromHistory();
+        const report = rec.report || {};
+        const errors = report.errors || [];
+        const body =
+          (rec.done ? '✅ بازیابی تاریخچه به پایان رسید.' : '♻️ یک مرحله دیگر بررسی شد.') +
+          '\nجفت‌های شناسایی‌شده: ' + (rec.pairs || 0) +
+          '\nثبت جدید: ' + (rec.added || 0) +
+          '\nاز قبل موجود: ' + (rec.already || 0) +
+          '\nناموفق نهایی: ' + (rec.failed || 0) +
+          '\nدر صف ادامه: ' + (report.pending || 0) +
+          (errors.length ? '\nخطاهای این مرحله: ' + errors.slice(0, 5).join(' | ') : '') +
+          (rec.hasMore ? '\n\nبرای ادامه دوباره دکمه را بزنید.' : '\n\nپایان بررسی منابع تاریخی.');
+        await api.editMessageText({
+          chat_id: cq.message.chat.id,
+          message_id: cq.message.message_id,
+          text: body,
+          reply_markup: rec.hasMore
+            ? sanitizeMarkup({ inline_keyboard: [[{ text: 'ادامه بازیابی', callback_data: 'admin_recover_next', style: 'primary' }]] })
+            : { inline_keyboard: [] },
+        });
+      } catch (e) {
+        console.error('admin_recover_next', e);
+        await api.sendMessage({
+          chat_id: cq.message.chat.id,
+          text: '❌ ادامه بازیابی ناموفق بود؛ داده‌ای حذف نشد.\n' + String((e && e.message) || e).slice(0, 160),
+        });
+      }
+      return;
+    }
+
+    
+    // —— پاک‌سازی ۱۰هزار پیام قدیمی (فقط مالک) ——
+    if (data === 'purge_msg:cancel') {
+      if (!isOwner(userId)) {
+        await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'فقط مالک', show_alert: true });
+        return;
+      }
+      await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'لغو شد' });
+      try {
+        await api.editMessageText({
+          chat_id: cq.message.chat.id,
+          message_id: cq.message.message_id,
+          text: '❌ پاک‌سازی پیام‌ها لغو شد.',
+        });
+      } catch (_e) {}
+      return;
+    }
+
+    if (data === 'purge_msg:confirm') {
+      if (!isOwner(userId)) {
+        await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'فقط مالک', show_alert: true });
+        return;
+      }
+      await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'شروع حذف…' });
+      try {
+        await api.editMessageText({
+          chat_id: cq.message.chat.id,
+          message_id: cq.message.message_id,
+          text: '⏳ در حال حذف حداکثر ۱۰٬۰۰۰ پیام قدیمی…',
+        });
+      } catch (_e) {}
+      let res = { deleted: 0, batches: 0, lastId: null };
+      try {
+        res = await purgeOldestMessages(10000);
+      } catch (e) {
+        res = { deleted: 0, batches: 0, lastId: null, error: String((e && e.message) || e).slice(0, 160) };
+      }
+      const body =
+        '🗑 نتیجه پاک‌سازی messages\n\n' +
+        '• حذف‌شده: ' +
+        (res.deleted || 0) +
+        '\n• تعداد دسته: ' +
+        (res.batches || 0) +
+        (res.lastId != null ? '\n• آخرین id حذف‌شده: ' + res.lastId : '') +
+        (res.error ? '\n• خطا: ' + res.error : '') +
+        (res.deleted >= 10000 ? '\n\nسقف ۱۰هزار رکورد در این اجرا پر شد.' : '');
+      try {
+        await api.editMessageText({
+          chat_id: cq.message.chat.id,
+          message_id: cq.message.message_id,
+          text: body,
+        });
+      } catch (_e) {
+        await api.sendMessage({ chat_id: cq.message.chat.id, text: body });
+      }
+      return;
+    }
+
+
     if (data === 'staff:admins') {
       if (!isOwner(userId)) {
         await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'فقط مالک', show_alert: true });
         return;
       }
       await api.answerCallbackQuery({ callback_query_id: cq.id });
+      // اگر جدول ادمین خالی است، از تاریخچه بازیابی کن
+      let recoverNote = '';
+      try {
+        const rec = await recoverAdminsFromHistory();
+        recoverNote =
+          '\n\n♻️ بازیابی: جدید ' +
+          (rec.added || 0) +
+          ' | موجود ' +
+          (rec.already || 0) +
+          ' | ناموفق ' +
+          (rec.failed || 0) +
+          ' | جفت ' +
+          (rec.pairs || 0);
+        if (rec.report && rec.report.dbOk) {
+          recoverNote +=
+            '\nDB: ca=' +
+            (rec.report.dbOk.channel_admins || '-') +
+            ' users=' +
+            (rec.report.dbOk.users_admin || '-') +
+            ' shifts=' +
+            (rec.report.dbOk.shifts || '-');
+        }
+        if (rec.report && rec.report.errors && rec.report.errors.length) {
+          recoverNote += '\nجزئیات: ' + rec.report.errors.slice(0, 3).join(' | ');
+        }
+      } catch (eRec) {
+        console.error('recover on staff:admins', eRec);
+        recoverNote =
+          '\n\n⚠️ بازیابی خطا: ' +
+          String((eRec && (eRec.message || eRec.description)) || eRec).slice(0, 180);
+      }
       await api.sendMessage({
         chat_id: cq.message.chat.id,
-        text: 'کانال ادمین‌ها را انتخاب کنید:',
+        text: 'کانال ادمین‌ها را انتخاب کنید:' + recoverNote,
         reply_markup: {
           keyboard: [
             ...Object.values(DEFAULT_CHANNELS).map(function (c) {
               return [{ text: 'ادمین‌های ' + (c.title || c.key) }];
             }),
+            [{ text: '♻️ بازیابی ادمین‌ها از تاریخچه' }],
             [{ text: '◀️ بازگشت' }],
           ],
           resize_keyboard: true,
@@ -5750,6 +6378,40 @@ if (data.startsWith('sl_setch:')) {
 
 
     // —— مدیریت اطلاعیه کاربران (ذخیره‌محور) ——
+    if (data === 'ann_m:admins') {
+      if (!isOwner(userId)) {
+        await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'فقط مالک', show_alert: true });
+        return;
+      }
+      await setState(userId, 'announce_wait_text_admins');
+      await api.answerCallbackQuery({ callback_query_id: cq.id });
+      let adminN = 0;
+      try {
+        adminN = await countAnnounceAudience('admins');
+      } catch (_e) {
+        try {
+          const ads = (await db.select().from(channelAdmins).limit(800).all()) || [];
+          const seen = {};
+          for (const a of ads) {
+            const id = Number(a.userId || a.user_id);
+            if (id) seen[id] = 1;
+          }
+          adminN = Object.keys(seen).length;
+        } catch (_e2) {}
+      }
+      await api.sendMessage({
+        chat_id: cq.message.chat.id,
+        text:
+          '👮 اطلاعیه به ادمین‌ها\n\n' +
+          'تعداد ادمین یکتا (از channel_admins): ' +
+          adminN +
+          ' نفر\n\n' +
+          'متن اطلاعیه را بفرستید. پس از ارسال، مستقیماً برای ادمین‌ها ارسال می‌شود (نه کاربران عادی).',
+        reply_markup: sanitizeMarkup({ keyboard: [[{ text: '◀️ بازگشت' }]], resize_keyboard: true }),
+      });
+      return;
+    }
+
     if (data === 'ann_m:new') {
       if (!isOwner(userId)) {
         await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'فقط مالک', show_alert: true });
@@ -5999,7 +6661,7 @@ if (data.startsWith('sl_setch:')) {
       try {
         if (target === 'admins' || target === 'admin_fb') {
           try {
-            const ads = (await db.select().from(channelAdmins).all()) || [];
+            const ads = (await db.select().from(channelAdmins).limit(800).all()) || [];
             for (const a of ads) {
               const id = Number(a.userId || a.user_id);
               if (id && !seen[id]) {
@@ -6289,13 +6951,21 @@ if (data === 'ann_continue') {
         return true;
       });
       const takenMap = {};
+      const slotCounts = {};
+      const slotAdmins = {};
       const myStarts = new Set();
       for (const s of occupied) {
         // کلید باکت ساعت شروع تا با دکمه‌ها یکی باشد
         const parts = String(s.startHm || '0').split(':');
         const key = String(Number(parts[0]) || 0).padStart(2, '0') + ':00';
-        takenMap[key] = s.adminId;
-        if (Number(s.adminId) === Number(userId)) myStarts.add(key);
+        const aid = Number(s.adminId) || 0;
+        takenMap[key] = aid;
+        if (!slotAdmins[key]) slotAdmins[key] = {};
+        if (aid) slotAdmins[key][aid] = 1;
+        if (aid === Number(userId)) myStarts.add(key);
+      }
+      for (const k of Object.keys(slotAdmins)) {
+        slotCounts[k] = Object.keys(slotAdmins[k]).length;
       }
       await setState(userId, 'pick_shift_slot', { channelKey, mode: 'daily' });
       const title = (DEFAULT_CHANNELS[channelKey] && DEFAULT_CHANNELS[channelKey].title) || channelKey;
@@ -6313,7 +6983,7 @@ if (data === 'ann_continue') {
             ((getWorkHoursConfig && getWorkHoursConfig().end) || '00:00') +
             '\n')) +
         (isOwner(userId) ? 'مالک: بدون سقف شیفت\n' : 'حداکثر ۳ شیفت\n') +
-        '🟢 خالی  ·  🔴 پر\n\n';
+        '🟢 خالی  ·  🟡 ۱/۲  ·  🔴 پر ۲/۲\nهر بازه حداکثر ۲ ادمین\n\n';
       if (occupied.length) {
         head += 'اشغال‌شده‌ها:\n';
         for (const s of occupied) {
@@ -6338,13 +7008,13 @@ if (data === 'ann_continue') {
           chat_id: cq.message.chat.id,
           message_id: cq.message.message_id,
           text: head,
-          reply_markup: sanitizeMarkup(shiftSlotsInline(channelKey, takenMap, myStarts, buildAvailableShiftSlots(), manageMode)),
+          reply_markup: sanitizeMarkup(shiftSlotsInline(channelKey, takenMap, myStarts, buildAvailableShiftSlots(), manageMode, slotCounts)),
         });
       } catch (_e) {
         await api.sendMessage({
           chat_id: cq.message.chat.id,
           text: head,
-          reply_markup: sanitizeMarkup(shiftSlotsInline(channelKey, takenMap, myStarts, buildAvailableShiftSlots(), manageMode)),
+          reply_markup: sanitizeMarkup(shiftSlotsInline(channelKey, takenMap, myStarts, buildAvailableShiftSlots(), manageMode, slotCounts)),
         });
       }
       return;
@@ -6444,22 +7114,21 @@ if (data === 'ann_continue') {
           });
           return;
         }
-        const slotTaken0 = await isChannelSlotTaken(channelKey, startHm, endHm, null);
-        if (slotTaken0 && Number(slotTaken0.adminId ?? slotTaken0.admin_id) !== Number(targetAdmin)) {
+        const slotFull0 = await isChannelSlotFull(channelKey, startHm, endHm, targetAdmin);
+        if (slotFull0) {
           await api.answerCallbackQuery({
             callback_query_id: cq.id,
-            text: 'این بازه در کانال قبلاً پر شده است.',
+            text: 'این بازه پر است (حداکثر ۲ ادمین).',
             show_alert: true,
           });
           return;
         }
         await clearState(userId);
-        // double-check right before insert
-        const slotTaken1 = await isChannelSlotTaken(channelKey, startHm, endHm, null);
-        if (slotTaken1 && Number(slotTaken1.adminId ?? slotTaken1.admin_id) !== Number(targetAdmin)) {
+        const slotFull1 = await isChannelSlotFull(channelKey, startHm, endHm, targetAdmin);
+        if (slotFull1) {
           await api.answerCallbackQuery({
             callback_query_id: cq.id,
-            text: 'این بازه همین الان پر شد.',
+            text: 'این بازه همین الان پر شد (حداکثر ۲ ادمین).',
             show_alert: true,
           });
           return;
@@ -6476,9 +7145,9 @@ if (data === 'ann_continue') {
             await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'تداخل با شیفت دیگر این ادمین', show_alert: true });
             return;
           }
-          const slotT = await isChannelSlotTaken(channelKey, startHm, endHm, null);
+          const slotT = await isChannelSlotFull(channelKey, startHm, endHm, targetAdmin);
           if (slotT) {
-            await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'بازه پر است', show_alert: true });
+            await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'بازه پر است (حداکثر ۲ ادمین)', show_alert: true });
             return;
           }
         }
@@ -6547,7 +7216,9 @@ if (data === 'ann_continue') {
             )
           )
           .all()) || [];
+      // فقط تداخل با شیفت‌های خودِ همین ادمین مسدود است؛ ادمین دیگر می‌تواند هم‌زمان باشد
       const conflict = taken.filter((s) => {
+        if (Number(s.adminId ?? s.admin_id) !== Number(userId)) return false;
         const sameDate = String(s.shiftDate) === String(pdate);
         if (!sameDate) return false;
         if (String(s.startHm) === String(s.endHm)) return false;
@@ -6568,12 +7239,25 @@ if (data === 'ann_continue') {
       if (conflict.length) {
         await api.answerCallbackQuery({
           callback_query_id: cq.id,
-          text: 'این بازه در این کانال پر است.',
+          text: 'این بازه با شیفت خودتان تداخل دارد.',
           show_alert: true,
         });
         await refreshAllShiftBoards(channelKey, pdate);
         return;
       }
+      // سقف حداکثر ۲ ادمین روی یک بازه
+      try {
+        const full = await isChannelSlotFull(channelKey, startHm, endHm, userId);
+        if (full) {
+          await api.answerCallbackQuery({
+            callback_query_id: cq.id,
+            text: 'این بازه پر است (حداکثر ۲ ادمین).',
+            show_alert: true,
+          });
+          await refreshAllShiftBoards(channelKey, pdate);
+          return;
+        }
+      } catch (_eCap) {}
 
       let _modeForConflict = 'daily';
       try {
@@ -6722,11 +7406,11 @@ if (data === 'ann_continue') {
       let insertOk = false;
       try {
         // چک نهایی داخل قفل: کانال + تداخل ادمین بین همه کانال‌ها
-        const slotFinal = await isChannelSlotTaken(channelKey, startHm, endHm, null);
-        if (slotFinal) {
+        const slotFullFinal = await isChannelSlotFull(channelKey, startHm, endHm, userId);
+        if (slotFullFinal) {
           await api.answerCallbackQuery({
             callback_query_id: cq.id,
-            text: 'این بازه پر است یا همزمان گرفته شد.',
+            text: 'این بازه پر است (حداکثر ۲ ادمین).',
             show_alert: true,
           });
           return;

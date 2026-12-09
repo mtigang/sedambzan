@@ -523,29 +523,21 @@ export async function findBodyDuplicate(channelKey, bodyKey) {
     console.error('findBodyDuplicate index', e);
   }
 
-  // ۲) حداکثر ۱۰۰ pending/publishing و ۱۰۰ approved همان کانال؛ هر دو با ایندکس کانال/وضعیت.
+  // ۲) فقط ۱۰۰ pending اخیر + ۱۰۰ approved اخیر (اسکن از id نزولی — بدون WHERE سنگین)
   try {
-    const columns = {
-      id: messages.id,
-      status: messages.status,
-      channelKey: messages.channelKey,
-      content: messages.content,
-    };
-    const pendingRows = (await db
-      .select(columns)
-      .from(messages)
-      .where(sql`${messages.channelKey} = ${ck} AND ${messages.status} IN ('pending', 'publishing')`)
-      .orderBy(desc(messages.id))
-      .limit(100)
-      .all()) || [];
-    const approvedRows = (await db
-      .select(columns)
-      .from(messages)
-      .where(sql`${messages.channelKey} = ${ck} AND ${messages.status} = 'approved'`)
-      .orderBy(desc(messages.id))
-      .limit(100)
-      .all()) || [];
-    const recent = pendingRows.concat(approvedRows);
+    const recent =
+      (await db
+        .select({
+          id: messages.id,
+          status: messages.status,
+          channelKey: messages.channelKey,
+          content: messages.content,
+        })
+        .from(messages)
+        .orderBy(desc(messages.id))
+        .limit(800)
+        .all()) || [];
+
     let pendChecked = 0;
     let apprChecked = 0;
     for (const row of recent) {
@@ -2967,129 +2959,6 @@ function reviewBatchKey(adminId) {
 function reviewClaimKey(msgId) {
   return 'review_claim:' + Number(msgId);
 }
-
-let _reviewClaimCleanupAt = 0;
-async function cleanupExpiredReviewClaims() {
-  const now = Date.now();
-  if (now - _reviewClaimCleanupAt < 60 * 1000) return;
-  _reviewClaimCleanupAt = now;
-  try {
-    let cursor = String((await settingGet('review_claim_cleanup_cursor', '')) || '');
-    const lower = 'review_claim:';
-    const upper = 'review_claim;';
-    const where = cursor
-      ? sql`${settings.key} >= ${lower} AND ${settings.key} < ${upper} AND ${settings.key} > ${cursor}`
-      : sql`${settings.key} >= ${lower} AND ${settings.key} < ${upper}`;
-    const rows = (await db
-      .select({ key: settings.key, value: settings.value })
-      .from(settings)
-      .where(where)
-      .orderBy(asc(settings.key))
-      .limit(50)
-      .all()) || [];
-    if (!rows.length) {
-      if (cursor) await settingSet('review_claim_cleanup_cursor', '');
-      return;
-    }
-    let removed = 0;
-    for (const row of rows) {
-      let expiresAt = 0;
-      try { expiresAt = Number(JSON.parse(String(row.value || '{}')).expiresAt) || 0; } catch (_e) {}
-      if (expiresAt && now > expiresAt) {
-        try {
-          await db.delete(settings).where(eq(settings.key, row.key)).run();
-          removed++;
-        } catch (e) {
-          console.error('cleanupExpiredReviewClaims delete', e);
-        }
-      }
-    }
-    const lastKey = String(rows[rows.length - 1].key || '');
-    if (rows.length < 50) {
-      await settingSet('review_claim_cleanup_cursor', '');
-    } else if (lastKey) {
-      await settingSet('review_claim_cleanup_cursor', lastKey);
-    }
-    if (removed) batchLog('review_claim_cleanup', { scanned: rows.length, removed: removed });
-  } catch (e) {
-    console.error('cleanupExpiredReviewClaims', e);
-  }
-}
-
-async function loadReviewClaimsBatch(pendingRows, maxClaims) {
-  const selected = (pendingRows || []).slice(0, Math.max(0, Number(maxClaims) || 0));
-  const ids = selected.map(function (row) { return Number(row && row.id); }).filter(function (id) { return id > 0; });
-  if (!ids.length) return Object.create(null);
-
-  const claimKeys = ids.map(reviewClaimKey);
-  const claimSql = sql.join(claimKeys.map(function (key) { return sql`${key}`; }), sql`, `);
-  const claimRows = (await db
-    .select({ key: settings.key, value: settings.value })
-    .from(settings)
-    .where(sql`${settings.key} IN (${claimSql})`)
-    .all()) || [];
-
-  const parsed = [];
-  const adminSeen = Object.create(null);
-  const adminIds = [];
-  for (const row of claimRows) {
-    const mid = Number(String(row.key || '').slice('review_claim:'.length));
-    if (!mid) continue;
-    try {
-      const claim = JSON.parse(String(row.value || '{}'));
-      const aid = Number(claim && claim.adminId);
-      if (!aid) continue;
-      parsed.push({ mid: mid, adminId: aid, claim: claim, key: row.key });
-      if (!adminSeen[aid]) {
-        adminSeen[aid] = true;
-        adminIds.push(aid);
-      }
-    } catch (_e) {}
-  }
-
-  const batchByAdmin = Object.create(null);
-  if (adminIds.length) {
-    const batchKeys = adminIds.map(reviewBatchKey);
-    const batchSql = sql.join(batchKeys.map(function (key) { return sql`${key}`; }), sql`, `);
-    const batchRows = (await db
-      .select({ key: settings.key, value: settings.value })
-      .from(settings)
-      .where(sql`${settings.key} IN (${batchSql})`)
-      .all()) || [];
-    for (const row of batchRows) {
-      const aid = Number(String(row.key || '').slice('review_batch:'.length));
-      if (!aid) continue;
-      try {
-        const batch = JSON.parse(String(row.value || '{}'));
-        const membership = Object.create(null);
-        for (const id of (Array.isArray(batch.ids) ? batch.ids : [])) membership[Number(id)] = true;
-        batchByAdmin[aid] = membership;
-      } catch (_e) {
-        batchByAdmin[aid] = Object.create(null);
-      }
-    }
-  }
-
-  const out = Object.create(null);
-  const staleKeys = [];
-  const now = Date.now();
-  for (const item of parsed) {
-    const expiresAt = Number(item.claim.expiresAt) || 0;
-    const membership = batchByAdmin[item.adminId];
-    if ((expiresAt && now > expiresAt) || !membership || !membership[item.mid]) {
-      staleKeys.push(item.key);
-      continue;
-    }
-    out[item.mid] = item.claim;
-  }
-  for (let i = 0; i < staleKeys.length && i < 50; i++) {
-    try { await db.delete(settings).where(eq(settings.key, staleKeys[i])).run(); } catch (e) {
-      console.error('loadReviewClaimsBatch cleanup', e);
-    }
-  }
-  return out;
-}
-
 function batchLog(event, fields) {
   try {
     console.log(JSON.stringify(Object.assign({ evt: 'batch', at: Date.now(), event: event }, fields || {})));
@@ -4202,10 +4071,9 @@ export async function diagnoseReviewQueue(adminId) {
  */
 export async function listPendingForReviewer(adminId, opts) {
   opts = opts || {};
-  const DIRECT_READ_BUDGET = 500;
+  const SCAN_TOTAL = Math.max(1000, Math.min(Number(opts.scanTotal) || 5000, 8000));
+  const BATCH = 500;
   const aid = Number(adminId);
-
-  try { await cleanupExpiredReviewClaims(); } catch (_e) {}
 
   let ownerCh = '';
   if (isOwner(aid)) {
@@ -4258,10 +4126,10 @@ export async function listPendingForReviewer(adminId, opts) {
     const out = [];
     const seenV = Object.create(null);
     function add(v) {
-      const value = String(v || '').trim();
-      if (!value || seenV[value]) return;
-      seenV[value] = true;
-      out.push(value);
+      const s = String(v || '').trim();
+      if (!s || seenV[s]) return;
+      seenV[s] = true;
+      out.push(s);
     }
     add(ck);
     const nk = normalizeChannelKey(ck) || ck;
@@ -4274,56 +4142,122 @@ export async function listPendingForReviewer(adminId, opts) {
     return out;
   }
 
+  const allowSet = Object.create(null);
+  for (const ck of channelKeys) {
+    for (const v of keyVariants(ck)) allowSet[v] = true;
+    allowSet[String(ck)] = true;
+    const nk = normalizeChannelKey(ck) || ck;
+    if (nk) allowSet[nk] = true;
+  }
+
   const pending = [];
   const seenId = Object.create(null);
   const byChannel = Object.create(null);
+  let cursor = null;
   let scanned = 0;
   let usedDirect = false;
 
-  // فقط کوئری‌های ایندکس‌شدهٔ کانال/وضعیت؛ بودجهٔ ۵۰۰ ردیفی بین کانال‌ها تقسیم می‌شود.
-  const queryTargets = [];
-  for (const ck of channelKeys) {
-    for (const variant of keyVariants(ck)) queryTargets.push({ channelKey: ck, variant: variant });
+  // مسیر مستقیم: per-channel — اگر rows_read بخورد کل مسیر مستقیم را رها کن
+  try {
+    let directFailed = false;
+    for (let ci = 0; ci < channelKeys.length && !directFailed; ci++) {
+      const ck = channelKeys[ci];
+      const variants = keyVariants(ck);
+      for (let vi = 0; vi < variants.length && !directFailed; vi++) {
+        const variant = variants[vi];
+        let rows = [];
+        try {
+          rows =
+            (await db
+              .select()
+              .from(messages)
+              .where(and(eq(messages.status, 'pending'), eq(messages.channelKey, variant)))
+              .orderBy(desc(messages.id))
+              .limit(80)
+              .all()) || [];
+          usedDirect = true;
+        } catch (eDir) {
+          rows = [];
+          const em = String((eDir && eDir.message) || eDir || '');
+          if (em.indexOf('rows_read') >= 0 || em.indexOf('Sqlite') >= 0) {
+            directFailed = true;
+            usedDirect = false;
+          }
+        }
+        for (let ri = 0; ri < rows.length; ri++) {
+          const r = rows[ri];
+          if (!r) continue;
+          const mid = Number(r.id);
+          if (!mid || seenId[mid]) continue;
+          if (String(r.status || '') !== 'pending') continue;
+          seenId[mid] = 1;
+          pending.push(r);
+          const raw = String((r.channelKey ?? r.channel_key) || '');
+          const nk = normalizeChannelKey(raw) || raw || '?';
+          byChannel[nk] = (byChannel[nk] || 0) + 1;
+        }
+      }
+    }
+  } catch (eDirectAll) {
+    console.error('listPending direct', eDirectAll);
   }
-  const perTargetBudget = queryTargets.length
-    ? Math.max(1, Math.ceil(DIRECT_READ_BUDGET / queryTargets.length))
-    : 0;
-  for (let qi = 0; qi < queryTargets.length && scanned < DIRECT_READ_BUDGET; qi++) {
-    const target = queryTargets[qi];
-    const remaining = DIRECT_READ_BUDGET - scanned;
-    let rows = [];
+
+  // اگر مسیر مستقیم چیزی نداد یا ناکافی بود، اسکن پنجرهٔ اخیر
+  if (pending.length < 18) {
+  while (scanned < SCAN_TOTAL) {
+    const take = Math.min(BATCH, SCAN_TOTAL - scanned);
+    let batch = [];
     try {
-      rows = (await db
-        .select()
-        .from(messages)
-        .where(and(eq(messages.status, 'pending'), eq(messages.channelKey, target.variant)))
-        .orderBy(asc(messages.id))
-        .limit(Math.min(400, perTargetBudget, remaining))
-        .all()) || [];
-      usedDirect = true;
-    } catch (eDir) {
-      console.error('listPendingForReviewer direct', target.channelKey, target.variant, eDir);
-      continue;
+      if (cursor != null) {
+        batch =
+          (await db
+            .select()
+            .from(messages)
+            .where(sql`${messages.id} < ${cursor}`)
+            .orderBy(desc(messages.id))
+            .limit(take)
+            .all()) || [];
+      } else {
+        batch =
+          (await db
+            .select()
+            .from(messages)
+            .orderBy(desc(messages.id))
+            .limit(take)
+            .all()) || [];
+      }
+    } catch (eScan) {
+      console.error('listPendingForReviewer scan', scanned, eScan);
+      break;
     }
-    scanned += rows.length;
-    for (let ri = 0; ri < rows.length; ri++) {
-      const row = rows[ri];
-      if (!row) continue;
-      const mid = Number(row.id);
+    if (!batch.length) break;
+    scanned += batch.length;
+    for (let i = 0; i < batch.length; i++) {
+      const r = batch[i];
+      if (!r) continue;
+      const mid = Number(r.id);
       if (!mid || seenId[mid]) continue;
-      if (String(row.status || '') !== 'pending') continue;
-      seenId[mid] = true;
-      pending.push(row);
-      const raw = String((row.channelKey ?? row.channel_key) || '');
-      const nk = normalizeChannelKey(raw) || raw || '?';
-      byChannel[nk] = (byChannel[nk] || 0) + 1;
+      if (String(r.status || '') !== 'pending') continue;
+      const raw = String((r.channelKey ?? r.channel_key) || '');
+      const nk = normalizeChannelKey(raw) || raw;
+      if (!(allowSet[raw] || allowSet[nk])) continue;
+      seenId[mid] = 1;
+      pending.push(r);
+      const bkey = nk || raw || '?';
+      byChannel[bkey] = (byChannel[bkey] || 0) + 1;
     }
+    const lastId = Number(batch[batch.length - 1].id);
+    if (!Number.isFinite(lastId) || lastId <= 1) break;
+    cursor = lastId;
+    if (batch.length < take) break;
   }
+  } // end fallback scan if pending.length < 18
 
   pending.sort(function (a, b) {
     return (Number(a.id) || 0) - (Number(b.id) || 0);
   });
 
+  // تفکیک claim — FIFO قدیمی→جدید + آزادسازی claim یتیم
   const available = [];
   let heldByOthers = 0;
   let claimChecked = 0;
@@ -4333,29 +4267,54 @@ export async function listPendingForReviewer(adminId, opts) {
     Math.min(Number(opts.claimBudget) || Math.max(REVIEW_BATCH_SIZE * 8, 120), 250)
   );
   const stopAfterAvailable = Number(opts.stopAfterAvailable) > 0 ? Number(opts.stopAfterAvailable) : 0;
-
   if (skipClaimCheck) {
     for (let i = 0; i < pending.length; i++) available.push(pending[i]);
   } else {
-    let claimMap = Object.create(null);
-    try {
-      claimMap = await loadReviewClaimsBatch(pending, claimBudget);
-    } catch (e) {
-      console.error('listPendingForReviewer batch claims', e);
-      claimMap = Object.create(null);
-    }
     for (let i = 0; i < pending.length; i++) {
       if (claimChecked >= claimBudget) break;
       if (stopAfterAvailable > 0 && available.length >= stopAfterAvailable) break;
-      const row = pending[i];
-      const mid = Number(row.id);
+      const m = pending[i];
+      const mid = Number(m.id);
       claimChecked += 1;
-      const held = claimMap[mid] || null;
+      let held = null;
+      try {
+        held = await getReviewClaim(mid);
+      } catch (_e) {
+        held = null;
+      }
       if (held && Number(held.adminId) !== aid) {
         heldByOthers += 1;
         continue;
       }
-      available.push(row);
+      available.push(m);
+    }
+    // اگر همهٔ ابتدای صف claim‌شده بودند، یتیم‌ها را آزاد کن
+    if (available.length === 0 && pending.length > 0) {
+      const retryN = Math.min(pending.length, Math.max(claimBudget, 100));
+      for (let i = 0; i < retryN; i++) {
+        if (stopAfterAvailable > 0 && available.length >= stopAfterAvailable) break;
+        const m = pending[i];
+        const mid = Number(m && m.id);
+        if (!mid) continue;
+        try {
+          const held = await getReviewClaim(mid);
+          if (!held || Number(held.adminId) === aid) {
+            available.push(m);
+            continue;
+          }
+          let holderBatch = null;
+          try { holderBatch = await getReviewBatch(held.adminId); } catch (_e) {}
+          const ids = (holderBatch && holderBatch.ids) || [];
+          let inB = false;
+          for (let j = 0; j < ids.length; j++) {
+            if (Number(ids[j]) === mid) { inB = true; break; }
+          }
+          if (!inB) {
+            try { await db.delete(settings).where(eq(settings.key, reviewClaimKey(mid))).run(); } catch (_e) {}
+            available.push(m);
+          }
+        } catch (_e) {}
+      }
     }
   }
 
@@ -4692,24 +4651,37 @@ export async function recoverStuckPublishingForReviewer(adminId) {
 
 export async function createReviewBatch(adminId) {
   const lockKey = 'review_batch_lock:' + adminId;
-  const lock = await acquireLock(lockKey);
-  if (!lock) return { status: 'busy' };
+  let lock = await acquireLock(lockKey);
+  if (!lock) {
+    // قفل گیرکردهٔ Serverless را باز کن
+    try {
+      await db.delete(settings).where(eq(settings.key, lockKey)).run();
+    } catch (_e) {}
+    lock = await acquireLock(lockKey);
+    if (!lock) return { status: 'busy' };
+  }
   const t0 = Date.now();
   try {
     try { await recoverStuckPublishingForReviewer(adminId); } catch (_e) {}
     // publishingهای گیرکردهٔ قدیمی را به pending برگردان (هر ادمین)
     try {
       const stuckMs = PUBLISHING_STUCK_MS;
-      let stuck =
+      // فقط از پنجرهٔ اخیر بدون WHERE status (جلوگیری از rows_read limit)
+      let recent =
         (await db
-          .select({ id: messages.id, status: messages.status, reviewedAt: messages.reviewedAt, channelKey: messages.channelKey })
+          .select({
+            id: messages.id,
+            status: messages.status,
+            reviewedAt: messages.reviewedAt,
+            channelKey: messages.channelKey,
+          })
           .from(messages)
-          .where(eq(messages.status, 'publishing'))
           .orderBy(desc(messages.id))
-          .limit(80)
+          .limit(120)
           .all()) || [];
       const nowMs = Date.now();
-      for (const row of stuck) {
+      for (const row of recent) {
+        if (String(row.status || '') !== 'publishing') continue;
         const ra = row.reviewedAt ? new Date(row.reviewedAt).getTime() : 0;
         if (ra && nowMs - ra < stuckMs) continue;
         const id = Number(row.id);
@@ -4834,12 +4806,18 @@ export async function createReviewBatch(adminId) {
           const toSend = pendingRows.filter(function (r) {
             return !delSet[Number(r.id)];
           });
-          return {
-            status: 'incomplete',
-            batch: batch,
-            messages: toSend.length ? toSend : [],
-            remainingUndelivered: toSend.length,
-          };
+          if (toSend.length) {
+            return {
+              status: 'incomplete',
+              batch: batch,
+              messages: toSend,
+              remainingUndelivered: toSend.length,
+            };
+          }
+          // همهٔ پیام‌های batch قبلاً تحویل شده‌اند یا دیگر pending نیستند
+          // → batch را پاک کن تا batch تازه ساخته شود (رفع گیر بعد از SQLITE)
+          try { await clearReviewBatch(adminId); } catch (_eClr) {}
+          // fall through to create new batch
         }
       }
       await clearReviewBatch(adminId);

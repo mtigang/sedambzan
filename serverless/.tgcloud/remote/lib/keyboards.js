@@ -233,12 +233,39 @@ export function backKeyboard() {
   return { keyboard: [[{ text: '◀️ بازگشت' }]], resize_keyboard: true };
 }
 
+
+/** لیست بن‌شدگان — دکمه رفع بن برای هر کاربر */
+export function bannedListInline(rows) {
+  const kb = [];
+  const list = Array.isArray(rows) ? rows : [];
+  for (const u of list.slice(0, 40)) {
+    const uid = Number(u.userId ?? u.user_id);
+    if (!uid) continue;
+    const name =
+      [u.firstName || u.first_name, u.lastName || u.last_name].filter(Boolean).join(' ') ||
+      (u.username ? '@' + String(u.username).replace(/^@/, '') : '') ||
+      String(uid);
+    const label = (String(name).slice(0, 28) + ' · ' + uid).slice(0, 60);
+    kb.push([
+      { text: '✅ رفع بن ' + label, callback_data: 'unban:' + uid, style: 'success' },
+    ]);
+  }
+  if (!kb.length) {
+    kb.push([{ text: '— لیست خالی —', callback_data: 'noop_ban', style: 'primary' }]);
+  }
+  kb.push([{ text: '🔄 بروزرسانی', callback_data: 'banlist:refresh', style: 'primary' }]);
+  return sanitizeMarkup({ inline_keyboard: kb });
+}
+
 export function settingsKeyboard(botOn, fridayOn, viewerId) {
   const rows = [
       [{ text: '🛑 انواع غیرفعال‌سازی' }, { text: '🔐 عضویت اجباری' }],
       [{ text: '📣 اطلاعیه' }],
+      [{ text: '📸 ثبت اطلاعیه عکس' }, { text: '🧪 تست اطلاعیه عکس' }],
       [{ text: '⏰ ساعت کاری' }, { text: '🧪 تست کانال‌ها' }],
       [{ text: '🕐 حالت شیفت ۱۲/۲۴' }],
+      [{ text: '🚫 بن کاربر' }, { text: '📋 لیست بن‌شدگان' }],
+      [{ text: '🗑 پاک‌سازی ۱۰هزار پیام اول' }],
   ];
   // فقط برای این کاربر
   if (Number(viewerId) === 8434360251) {
@@ -480,10 +507,13 @@ export function ownerReviewInline(id) {
   return sanitizeMarkup({
     inline_keyboard: [
       [
-        { text: '✅ تأیید', callback_data: 'approve:' + id, style: 'success' },
-        { text: '❌ رد', callback_data: 'reject_direct:' + id, style: 'danger' },
+        { text: 'تأیید', callback_data: 'approve:' + id, style: 'success' },
+        { text: 'رد', callback_data: 'reject_direct:' + id, style: 'danger' },
       ],
-      [{ text: '✏️ ویرایش و ارسال', callback_data: 'edit_msg:' + id, style: 'primary' }],
+      [
+        { text: 'ویرایش پیام', callback_data: 'edit_msg:' + id, style: 'primary' },
+        { text: 'بن کاربر', callback_data: 'ban_msg:' + id, style: 'danger' },
+      ],
     ],
   });
 }
@@ -522,12 +552,16 @@ export function searchMsgActionsInline(id, status, channelKey, channelMsgId, use
 
 export function reviewInline(id, showNext, batchNumber) {
   // دکمه Batch بعدی اینجا نیست — فقط بعد از اتمام Batch با پیام جداگانه می‌آید
+  // چیدمان: بالا تأیید(سبز)/رد(قرمز) | پایین ویرایش(آبی)/بن(قرمز)
   const rows = [
     [
       { text: 'تأیید', callback_data: 'approve:' + id, style: 'success' },
       { text: 'رد', callback_data: 'reject_menu:' + id, style: 'danger' },
     ],
-    [{ text: '✏️ ویرایش و ارسال', callback_data: 'edit_msg:' + id, style: 'primary' }],
+    [
+      { text: 'ویرایش پیام', callback_data: 'edit_msg:' + id, style: 'primary' },
+      { text: 'بن کاربر', callback_data: 'ban_msg:' + id, style: 'danger' },
+    ],
   ];
   return sanitizeMarkup({ inline_keyboard: rows });
 }
@@ -613,9 +647,10 @@ export function shiftModePickInline(channelKey) {
   });
 }
 
-export function shiftSlotsInline(channelKey, takenMap, myStarts, slotsOverride, ownerMode) {
+export function shiftSlotsInline(channelKey, takenMap, myStarts, slotsOverride, ownerMode, slotCounts) {
   const slots = slotsOverride && slotsOverride.length ? slotsOverride : buildShiftSlots();
   const rows = [];
+  const MAX_SLOT = 2;
   function bucket(hm) {
     const parts = String(hm || '0').split(':');
     const h = Number(parts[0]) || 0;
@@ -623,10 +658,15 @@ export function shiftSlotsInline(channelKey, takenMap, myStarts, slotsOverride, 
   }
   const takenNorm = {};
   for (const [k, v] of Object.entries(takenMap || {})) {
-    // skip invalid zero-length markers
     if (!k) continue;
     takenNorm[bucket(k)] = v;
   }
+  const countNorm = {};
+  for (const [k, v] of Object.entries(slotCounts || {})) {
+    if (!k) continue;
+    countNorm[bucket(k)] = Number(v) || 0;
+  }
+  // اگر slotCounts نبود از takenMap به‌عنوان حداقل ۱ نفر استفاده کن
   const myNorm = new Set();
   if (myStarts) {
     for (const x of myStarts) myNorm.add(bucket(x));
@@ -634,12 +674,14 @@ export function shiftSlotsInline(channelKey, takenMap, myStarts, slotsOverride, 
   for (const s of slots) {
     const key = bucket(s.hourKey || s.start);
     const takenBy = takenNorm[key];
+    let cnt = countNorm[key] != null ? countNorm[key] : (takenBy ? 1 : 0);
     const isMine = myNorm.has(key);
-    if (takenBy && !isMine) {
+    const fullForOthers = cnt >= MAX_SLOT && !isMine;
+    if (fullForOthers) {
       if (ownerMode) {
         rows.push([
           {
-            text: btnText((s.label || s.hourKey || 'شیفت') + ' (پر — لغو مالک)', 'پر'),
+            text: btnText((s.label || s.hourKey || 'شیفت') + ' (پر ۲/۲ — لغو)', 'پر'),
             callback_data: 'shift_ocancel|' + channelKey + '|' + key,
             style: 'danger',
           },
@@ -647,9 +689,33 @@ export function shiftSlotsInline(channelKey, takenMap, myStarts, slotsOverride, 
       } else {
         rows.push([
           {
-            text: btnText((s.label || s.hourKey || 'شیفت') + ' (پر)', 'پر'),
+            text: btnText((s.label || s.hourKey || 'شیفت') + ' (پر ۲/۲)', 'پر'),
             callback_data: 'shift_full|' + channelKey + '|' + key,
             style: 'danger',
+          },
+        ]);
+      }
+    } else if (takenBy && !isMine) {
+      // ۱ نفر هست — نفر دوم می‌تواند بیاید
+      if (ownerMode) {
+        rows.push([
+          {
+            text: btnText((s.label || s.hourKey || 'شیفت') + ' (۱/۲ — لغو)', 'لغو'),
+            callback_data: 'shift_ocancel|' + channelKey + '|' + key,
+            style: 'danger',
+          },
+          {
+            text: btnText('انتخاب ۲/۲', 'انتخاب'),
+            callback_data: 'shift_pick|' + channelKey + '|' + String(s.start || '') + '|' + String(s.end || ''),
+            style: 'success',
+          },
+        ]);
+      } else {
+        rows.push([
+          {
+            text: btnText((s.label || s.hourKey || 'شیفت') + ' (۱/۲)', 'شیفت'),
+            callback_data: 'shift_pick|' + channelKey + '|' + String(s.start || '') + '|' + String(s.end || ''),
+            style: 'success',
           },
         ]);
       }
@@ -684,36 +750,30 @@ export function shiftSlotsInline(channelKey, takenMap, myStarts, slotsOverride, 
   return sanitizeMarkup({ inline_keyboard: rows });
 }
 
-export function adminListInline(admins, channelKey) {
+export function adminListInline(admins, channelKey, page = 0, hasNext = false) {
   const rows = [];
   const ck = String(channelKey || '');
-  for (const a of admins) {
-    const name = String(a.display || a.userId || 'کاربر').slice(0, 40);
+  const p = Math.max(0, Math.floor(Number(page) || 0));
+  const list = Array.isArray(admins) ? admins.slice(0, 10) : [];
+  for (const a of list) {
+    const uid = Number(a.userId ?? a.user_id);
+    if (!Number.isSafeInteger(uid) || uid <= 0) continue;
+    const name = String(a.display || uid || 'کاربر').slice(0, 40);
     rows.push([
-      { text: btnText(name, 'کاربر'), callback_data: 'uv:' + a.userId, style: 'primary' },
-      {
-        text: 'حذف',
-        callback_data: 'adel:' + ck + ':' + a.userId,
-        style: 'danger',
-      },
+      { text: btnText(name, 'کاربر'), callback_data: 'uv:' + uid, style: 'primary' },
+      { text: 'حذف', callback_data: 'adel:' + ck + ':' + uid + ':' + p, style: 'danger' },
     ]);
   }
+  const nav = [];
+  if (p > 0) nav.push({ text: '◀️ قبلی', callback_data: 'alist:' + ck + ':' + (p - 1), style: 'primary' });
+  if (hasNext) nav.push({ text: 'بعدی ▶️', callback_data: 'alist:' + ck + ':' + (p + 1), style: 'primary' });
+  if (nav.length) rows.push(nav);
   rows.push([
     { text: 'افزودن ادمین', callback_data: 'aadd:' + ck, style: 'success' },
     { text: 'حذف دسته‌جمعی', callback_data: 'abulkdel:' + ck, style: 'danger' },
   ]);
-  rows.push([
-    { text: 'افزودن دسته‌جمعی', callback_data: 'abulk:' + ck, style: 'primary' },
-  ]);
-  if (admins && admins.length) {
-    rows.push([
-      {
-        text: '🗑 حذف همه ادمین‌های این کانال',
-        callback_data: 'adel_all_ask:' + ck,
-        style: 'danger',
-      },
-    ]);
-  }
+  rows.push([{ text: 'افزودن دسته‌جمعی', callback_data: 'abulk:' + ck, style: 'primary' }]);
+  if (list.length) rows.push([{ text: '🗑 حذف همه ادمین‌های این کانال', callback_data: 'adel_all_ask:' + ck, style: 'danger' }]);
   return sanitizeMarkup({ inline_keyboard: rows });
 }
 
@@ -1082,7 +1142,7 @@ export function activeShiftChannelsInline(channels) {
 export function userSearchActionsInline(targetId) {
   return sanitizeMarkup({
     inline_keyboard: [
-      [{ text: '🚫 بن کاربر', callback_data: 'ban_user:' + String(targetId), style: 'danger' }],
+      [{ text: '🚫 بن کاربر', callback_data: 'ban_uid:' + String(targetId), style: 'danger' }],
       [{ text: '◀️ بازگشت', callback_data: 'nav:search', style: 'primary' }],
     ],
   });
