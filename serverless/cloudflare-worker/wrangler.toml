@@ -1,0 +1,13 @@
+name = "aral-bot"
+main = "dist/index.js"
+compatibility_date = "2026-12-09"
+account_id = "e087af272764ffc7d3df862dc6545db0"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "aral-prod"
+database_id = "1073db59-e674-4b16-83fa-f74c7046f4cc"
+migrations_dir = "../cloudflare-d1/migrations"
+
+[vars]
+BOT_MODE = "cloudflare"

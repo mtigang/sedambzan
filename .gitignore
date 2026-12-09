@@ -14,3 +14,4 @@ __pycache__/
 credentials
 *.pem
 .DS_Store
+.env.local
