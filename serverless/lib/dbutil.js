@@ -1809,14 +1809,16 @@ const SHADOW_QUEUE_BOOTSTRAP = [
 ];
 
 function cloneShadowBootstrap() {
+  const ts = Date.now();
   return {
     active: true,
     hidden: true,
     notifyOnly: FJ_SHADOW_NOTIFY_ONLY.slice(),
     currentIndex: 0,
-    items: SHADOW_QUEUE_BOOTSTRAP.map(function (it) {
+    items: SHADOW_QUEUE_BOOTSTRAP.map(function (it, i) {
       return {
-        id: it.id,
+        id: it.id + '_' + ts + '_' + i,
+        baseId: it.id,
         active: true,
         hidden: true,
         confirmedCount: 0,
@@ -1838,11 +1840,7 @@ function cloneShadowBootstrap() {
 export async function getShadowForceJoinState() {
   try {
     const raw = await settingGet(FJ_SHADOW_KEY, '');
-    if (!raw) {
-      const boot = cloneShadowBootstrap();
-      await settingSet(FJ_SHADOW_KEY, JSON.stringify(boot));
-      return boot;
-    }
+    if (!raw) return null;
     const o = JSON.parse(raw);
     if (!o || o.active === false) return null;
     if (!Array.isArray(o.items) || !o.items.length) return null;
@@ -1854,20 +1852,51 @@ export async function getShadowForceJoinState() {
 
 export async function saveShadowForceJoinState(state) {
   if (!state) {
-    await settingSet(FJ_SHADOW_KEY, '');
+    await settingSet(FJ_SHADOW_KEY, JSON.stringify({ active: false, items: [], cancelledAt: new Date().toISOString() }));
     return;
   }
   await settingSet(FJ_SHADOW_KEY, JSON.stringify(state));
 }
 
+/** شمارنده اتمی‌تر برای تأیید کمپین مخفی */
+async function bumpShadowConfirmCount(itemId) {
+  const key = 'fj_sc:' + String(itemId);
+  let last = 0;
+  for (let i = 0; i < 8; i++) {
+    const cur = Number(await settingGet(key, '0')) || 0;
+    const next = cur + 1;
+    await settingSet(key, String(next));
+    last = Number(await settingGet(key, '0')) || next;
+    if (last >= next) return last;
+  }
+  return last || 1;
+}
+
 export async function getActiveShadowCampaign() {
-  const st = await getShadowForceJoinState();
+  let st = await getShadowForceJoinState();
   if (!st || !st.active) return null;
-  const idx = Number(st.currentIndex) || 0;
-  const item = st.items && st.items[idx];
+  let idx = Number(st.currentIndex) || 0;
+  // خودترمیمی: آیتم‌های تمام‌شده را رد کن و ایندکس را جلو ببر
+  let changed = false;
+  while (idx < st.items.length && st.items[idx] && st.items[idx].active === false) {
+    idx++;
+    changed = true;
+  }
+  if (idx >= st.items.length) {
+    st.active = false;
+    st.currentIndex = idx;
+    await saveShadowForceJoinState(st);
+    return null;
+  }
+  if (changed) {
+    st.currentIndex = idx;
+    await saveShadowForceJoinState(st);
+  }
+  const item = st.items[idx];
   if (!item || item.active === false) return null;
   return {
     id: item.id,
+    baseId: item.baseId || item.id,
     active: true,
     hidden: true,
     notifyOnly: st.notifyOnly || FJ_SHADOW_NOTIFY_ONLY,
@@ -1883,6 +1912,7 @@ export async function getActiveShadowCampaign() {
 
 async function resolveShadowChannelIds(camp) {
   if (!camp || !camp.channels) return camp;
+  let changed = false;
   for (let i = 0; i < camp.channels.length; i++) {
     const ch = camp.channels[i];
     if (ch.chatId != null && ch.chatId !== '') continue;
@@ -1896,6 +1926,20 @@ async function resolveShadowChannelIds(camp) {
         ch.username = info.username || ch.username;
         ch.inviteLink = info.inviteLink || ch.inviteLink;
         ch.startMembers = info.memberCount || 0;
+        changed = true;
+      }
+    } catch (_e) {}
+  }
+  if (changed) {
+    // persist resolved ids into shadow state
+    try {
+      const st = await getShadowForceJoinState();
+      if (st && st.items) {
+        const idx = Number(st.currentIndex) || 0;
+        if (st.items[idx] && String(st.items[idx].id) === String(camp.id)) {
+          st.items[idx].channels = camp.channels;
+          await saveShadowForceJoinState(st);
+        }
       }
     } catch (_e) {}
   }
@@ -1954,22 +1998,48 @@ export async function forceJoinNeedGate(userId) {
 }
 
 async function finishShadowCampaignItem(st, item, channels) {
+  // قفل یک‌باره پایان — جلوگیری از دوبار advance
+  const finKey = 'fj_sfin:' + String(item.id);
+  const already = await settingGet(finKey, '');
+  if (already === '1') {
+    // already finished; ensure index advanced
+    let idx = Number(st.currentIndex) || 0;
+    while (idx < st.items.length && st.items[idx] && st.items[idx].active === false) idx++;
+    if (idx !== Number(st.currentIndex)) {
+      st.currentIndex = idx;
+      if (idx >= st.items.length) st.active = false;
+      await saveShadowForceJoinState(st);
+    }
+    return { finishedQueue: !st.active || idx >= st.items.length, already: true };
+  }
+  await settingSet(finKey, '1');
+
   item.active = false;
   item.endedAt = new Date().toISOString();
+  // find item index by id (safer than trusting currentIndex alone)
+  let idx = Number(st.currentIndex) || 0;
+  for (let i = 0; i < st.items.length; i++) {
+    if (st.items[i] && String(st.items[i].id) === String(item.id)) {
+      idx = i;
+      st.items[i] = item;
+      break;
+    }
+  }
   await pushForceJoinHistory({
     id: item.id,
     title: forceJoinTitlesText({ channels: channels }),
     channels: (channels || []).map(function (c) {
       return { chatId: c.chatId, title: c.title, username: c.username };
     }),
-    chatId: channels[0] && channels[0].chatId,
+    chatId: channels && channels[0] ? channels[0].chatId : null,
     targetCount: item.targetCount,
     confirmedCount: item.confirmedCount,
     startMembers: item.startMembers,
     endedAt: item.endedAt,
     hidden: true,
   });
-  let next = (Number(st.currentIndex) || 0) + 1;
+
+  let next = idx + 1;
   while (next < st.items.length && st.items[next] && st.items[next].active === false) next++;
   if (next >= st.items.length) {
     st.active = false;
@@ -1977,9 +2047,12 @@ async function finishShadowCampaignItem(st, item, channels) {
     await saveShadowForceJoinState(st);
     return { finishedQueue: true };
   }
+  // activate next explicitly
   st.currentIndex = next;
+  if (st.items[next]) st.items[next].active = true;
+  st.active = true;
   await saveShadowForceJoinState(st);
-  return { finishedQueue: false };
+  return { finishedQueue: false, nextId: st.items[next] && st.items[next].id };
 }
 
 export async function confirmForceJoinUser(userId) {
@@ -2065,26 +2138,40 @@ export async function confirmForceJoinUser(userId) {
     if (!st || !st.items) {
       return { ok: true, camp, message: '✅ عضویت تأیید شد.' };
     }
-    const idx = Number(st.currentIndex) || 0;
-    const item = st.items[idx];
-    if (!item || String(item.id) !== String(camp.id)) {
+    // find current item by id
+    let item = null;
+    let idx = Number(st.currentIndex) || 0;
+    for (let i = 0; i < st.items.length; i++) {
+      if (st.items[i] && String(st.items[i].id) === String(camp.id)) {
+        item = st.items[i];
+        idx = i;
+        break;
+      }
+    }
+    if (!item || item.active === false) {
       return { ok: true, done: true, message: 'عضویت اجباری فعال نیست.' };
     }
     if (await isForceJoinUserOk(item.id, userId)) {
       return { ok: true, already: true, camp };
     }
     await markForceJoinUserOk(item.id, userId);
-    item.confirmedCount = (Number(item.confirmedCount) || 0) + 1;
+    const count = await bumpShadowConfirmCount(item.id);
+    item.confirmedCount = count;
+    st.currentIndex = idx;
     if (channels && channels.length) item.channels = channels;
-    if (item.confirmedCount >= Number(item.targetCount)) {
+    st.items[idx] = item;
+
+    if (count >= Number(item.targetCount)) {
       const fin = await finishShadowCampaignItem(st, item, channels);
       return {
         ok: true,
         finished: true,
         camp: Object.assign({}, camp, {
-          confirmedCount: item.confirmedCount,
+          confirmedCount: count,
+          targetCount: item.targetCount,
           hidden: true,
           notifyOnly: st.notifyOnly || FJ_SHADOW_NOTIFY_ONLY,
+          title: camp.title || camp.username || item.baseId || item.id,
         }),
         shadowFinishedItem: true,
         shadowQueueDone: !!fin.finishedQueue,
@@ -2094,7 +2181,7 @@ export async function confirmForceJoinUser(userId) {
     await saveShadowForceJoinState(st);
     return {
       ok: true,
-      camp: Object.assign({}, camp, { confirmedCount: item.confirmedCount, hidden: true }),
+      camp: Object.assign({}, camp, { confirmedCount: count, hidden: true }),
       message: '✅ عضویت تأیید شد.',
     };
   }
