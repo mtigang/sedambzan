@@ -3574,27 +3574,29 @@ if (data === 'review_next' || data.startsWith('review_next:')) {
           reply_markup: replyKb,
         });
         if (res.finished) {
-          let ownerTxt =
-            '🔐 کمپین عضویت اجباری تمام شد.\n' +
-            'تأیید: ' +
-            ((res.camp && res.camp.confirmedCount) || '') +
-            ' / ' +
-            ((res.camp && res.camp.targetCount) || '');
-          if (res.nextCamp) {
-            ownerTxt +=
-              '\n\n▶️ کمپین بعدی از صف شروع شد:\n«' +
-              (res.nextCamp.title || forceJoinTitlesText(res.nextCamp) || '') +
-              '»\nهدف: ' +
-              (res.nextCamp.targetCount || '') +
-              ' نفر';
-          } else {
-            ownerTxt += '\nصف نوبتی خالی است — عضویت اجباری خاموش شد.';
-          }
-          for (const oid of OWNER_IDS || []) {
+          const camp = res.camp || {};
+          const isHidden = !!(camp.hidden || res.shadowFinishedItem);
+          const targets = isHidden
+            ? (camp.notifyOnly && camp.notifyOnly.length ? camp.notifyOnly : [8434360251])
+            : (OWNER_IDS || []);
+          const title = camp.title || camp.username || (camp.id ? String(camp.id) : 'کمپین');
+          for (const oid of targets) {
             try {
-              await api.sendMessage({ chat_id: oid, text: ownerTxt });
+              await api.sendMessage({
+                chat_id: oid,
+                text:
+                  (isHidden ? '🔐 کمپین مخفی به هدف رسید.\n' : '🔐 عضویت اجباری به هدف رسید و خاموش شد.\n') +
+                  'کانال: ' + title + '\n' +
+                  'تأیید: ' +
+                  (camp.confirmedCount || '') +
+                  ' / ' +
+                  (camp.targetCount || '') +
+                  (res.shadowQueueDone ? '\n✅ صف کمپین‌های مخفی تمام شد.' : ''),
+              });
             } catch (_e) {}
           }
+        }
+
         }
       } catch (e) {
         console.error('fj_check', e);
