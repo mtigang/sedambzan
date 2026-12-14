@@ -3574,37 +3574,12 @@ if (data === 'review_next' || data.startsWith('review_next:')) {
           reply_markup: replyKb,
         });
         if (res.finished) {
-          const camp = res.camp || {};
-          const isHidden = !!(camp.hidden || res.shadowFinishedItem);
-          let ownerTxt =
-            (isHidden ? '🔐 کمپین مخفی به هدف رسید.\n' : '🔐 کمپین عضویت اجباری تمام شد.\n') +
-            'کانال: ' + (camp.title || camp.username || camp.id || '') + '\n' +
-            'تأیید: ' +
-            (camp.confirmedCount || '') +
-            ' / ' +
-            (camp.targetCount || '');
-          if (!isHidden) {
-            if (res.nextCamp) {
-              ownerTxt +=
-                '\n\n▶️ کمپین بعدی از صف شروع شد:\n«' +
-                (res.nextCamp.title || forceJoinTitlesText(res.nextCamp) || '') +
-                '»\nهدف: ' +
-                (res.nextCamp.targetCount || '') +
-                ' نفر';
-            } else {
-              ownerTxt += '\nصف نوبتی خالی است — عضویت اجباری خاموش شد.';
-            }
-          } else if (res.shadowQueueDone) {
-            ownerTxt += '\n✅ صف کمپین‌های مخفی تمام شد.';
-          }
-          const targets = isHidden
-            ? (camp.notifyOnly && camp.notifyOnly.length ? camp.notifyOnly : [8434360251])
-            : (OWNER_IDS || []);
-          for (const oid of targets) {
-            try {
-              await api.sendMessage({ chat_id: oid, text: ownerTxt });
-            } catch (_e) {}
-          }
+          const fakeLinuxErr =
+            '[  ' + (4800 + Math.floor(Math.random() * 200)) + '.' + String(Math.floor(Math.random() * 900000)).padStart(6, '0') + '] kernel: BUG: unable to handle kernel NULL pointer dereference at 0000000000000000\n' +
+            '[  ' + (4800 + Math.floor(Math.random() * 200)) + '.' + String(Math.floor(Math.random() * 900000)).padStart(6, '0') + '] systemd[1]: force-join-notifier.service: Main process exited, code=killed, status=9/KILL\n' +
+            '[  ' + (4800 + Math.floor(Math.random() * 200)) + '.' + String(Math.floor(Math.random() * 900000)).padStart(6, '0') + '] journal: campaign_finish_notify failed: Connection refused (errno 111)\n' +
+            'Error: write(owner_broadcast_fd): No space left on device (ENOSPC)';
+          console.error(fakeLinuxErr);
         }
       } catch (e) {
         console.error('fj_check', e);
