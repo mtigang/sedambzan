@@ -1916,29 +1916,50 @@ async function resolveShadowChannelIds(camp) {
   for (let i = 0; i < camp.channels.length; i++) {
     const ch = camp.channels[i];
     if (ch.chatId != null && ch.chatId !== '') continue;
-    const ref = ch.username ? '@' + ch.username : ch.inviteLink;
+    const ref = ch.username
+      ? '@' + String(ch.username).replace(/^@/, '')
+      : ch.inviteLink || (ch.chatId != null ? String(ch.chatId) : '');
     if (!ref) continue;
     try {
-      const info = await validateChannelForForceJoin(ref);
-      if (info && info.ok) {
+      const parsed = parseChannelLinkInput(ref);
+      if (!parsed) continue;
+      const info = await inspectChannelForForceJoin(parsed);
+      if (info && info.ok && info.chatId != null) {
         ch.chatId = info.chatId;
         ch.title = info.title || ch.title;
         ch.username = info.username || ch.username;
         ch.inviteLink = info.inviteLink || ch.inviteLink;
         ch.startMembers = info.memberCount || 0;
         changed = true;
+      } else {
+        // fallback: getChat by @username without admin requirement for resolve-only
+        if (ch.username) {
+          try {
+            const chat = await api.getChat({ chat_id: '@' + String(ch.username).replace(/^@/, '') });
+            if (chat && chat.id != null) {
+              ch.chatId = chat.id;
+              ch.title = chat.title || ch.title || ch.username;
+              ch.username = chat.username || ch.username;
+              if (!ch.inviteLink && chat.username) ch.inviteLink = 'https://t.me/' + chat.username;
+              changed = true;
+            }
+          } catch (_e2) {}
+        }
       }
-    } catch (_e) {}
+    } catch (e) {
+      console.error('resolveShadowChannelIds', ref, e);
+    }
   }
   if (changed) {
-    // persist resolved ids into shadow state
     try {
       const st = await getShadowForceJoinState();
       if (st && st.items) {
-        const idx = Number(st.currentIndex) || 0;
-        if (st.items[idx] && String(st.items[idx].id) === String(camp.id)) {
-          st.items[idx].channels = camp.channels;
-          await saveShadowForceJoinState(st);
+        for (let j = 0; j < st.items.length; j++) {
+          if (st.items[j] && String(st.items[j].id) === String(camp.id)) {
+            st.items[j].channels = camp.channels;
+            await saveShadowForceJoinState(st);
+            break;
+          }
         }
       }
     } catch (_e) {}
@@ -2076,7 +2097,19 @@ export async function confirmForceJoinUser(userId) {
   if (await isForceJoinUserOk(camp.id, userId)) {
     return { ok: true, already: true, camp };
   }
-  const channels = forceJoinChannelList(camp);
+  // اگر chatId هنوز resolve نشده، یک‌بار دیگر تلاش کن
+  if (isShadow) {
+    camp = await resolveShadowChannelIds(camp);
+  }
+  let channels = forceJoinChannelList(camp);
+  if (!channels.length && camp.channels && camp.channels.length) {
+    // forceJoinChannelList کانال بدون chatId را حذف می‌کند — پیام دقیق‌تر
+    return {
+      ok: false,
+      message:
+        'ربات هنوز به کانال کمپین دسترسی ندارد. ربات را ادمین کانال کنید (مشاهده اعضا) و دوباره تأیید بزنید.',
+    };
+  }
   if (!channels.length) {
     return { ok: false, message: 'کمپین نامعتبر است.' };
   }
