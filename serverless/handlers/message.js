@@ -5315,6 +5315,8 @@ if (owner && (text === '⚙️ ابزار ربات' || text === '⚙️ تنظی
             username: info.username,
             inviteLink: invite,
             startMembers: info.memberCount,
+            chatType: info.chatType || null,
+            isGroup: !!info.isGroup,
           });
           await setState(userId, 'force_join_link', { channels: channels });
           let listTxt = '';
@@ -5496,6 +5498,8 @@ if (owner && (text === '⚙️ ابزار ربات' || text === '⚙️ تنظی
           username: info.username,
           inviteLink: invite,
           startMembers: info.memberCount,
+          chatType: info.chatType || null,
+          isGroup: !!info.isGroup,
         });
         await setState(userId, 'force_join_link', { channels: channels });
         let listTxt = '';

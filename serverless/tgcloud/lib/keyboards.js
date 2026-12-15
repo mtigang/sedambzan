@@ -384,10 +384,11 @@ export function forceJoinInline(camp) {
     }
     if (!link && camp && !c.chatId && camp.inviteLink) link = String(camp.inviteLink);
     if (!link) continue;
+    const isGroup = !!(c.isGroup || c.chatType === 'group' || c.chatType === 'supergroup');
     const label =
       list.length === 1
-        ? '📢 عضویت در کانال'
-        : '📢 ' + (c.title || c.username || 'کانال ' + (i + 1));
+        ? (isGroup ? '👥 عضویت در گروه' : '📢 عضویت در کانال/گروه')
+        : (isGroup ? '👥 ' : '📢 ') + (c.title || c.username || (isGroup ? 'گروه ' : 'کانال ') + (i + 1));
     // متن دکمه url حداکثر محدودیت تلگرام — کوتاه نگه دار
     const short =
       label.length > 40 ? label.slice(0, 37) + '…' : label;

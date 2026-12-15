@@ -1614,8 +1614,17 @@ export async function inspectChannelForForceJoin(parsed) {
     }
     chatId = chat.id;
     title = chat.title || chat.username || String(chatId);
-    const chatType = String(chat.type || '');
-    // channel | group | supergroup — همه برای عضویت اجباری مجازند
+    const chatType = String(chat.type || '').toLowerCase();
+    // کانال و گپ (group / supergroup) مجازند
+    if (chatType && chatType !== 'channel' && chatType !== 'supergroup' && chatType !== 'group') {
+      return {
+        ok: false,
+        error:
+          'این چت برای عضویت اجباری مناسب نیست (نوع: ' +
+          chatType +
+          ').\nفقط کانال یا گروه/سوپرگروه مجاز است.',
+      };
+    }
     if (chat.username) {
       username = chat.username;
       if (!hadPrivateInvite) {
@@ -1626,10 +1635,16 @@ export async function inspectChannelForForceJoin(parsed) {
     return {
       ok: false,
       error:
-        'ربات به این کانال/گروه دسترسی ندارد.\nربات را اضافه کنید، ادمین کنید و دسترسی «مشاهده اعضا» بدهید.\n\n' +
+        'ربات به این کانال/گروه دسترسی ندارد.\nربات را اضافه کنید، ادمین کنید و برای گروه دسترسی دعوت/مشاهده اعضا بدهید.\n\n' +
         ((e && (e.message || e.description)) || ''),
     };
   }
+
+  let chatTypeFinal = 'channel';
+  try {
+    const chat2 = await api.getChat({ chat_id: chatId });
+    if (chat2 && chat2.type) chatTypeFinal = String(chat2.type).toLowerCase();
+  } catch (_e) {}
 
   try {
     const me = await api.getMe();
@@ -1639,28 +1654,52 @@ export async function inspectChannelForForceJoin(parsed) {
       return {
         ok: false,
         error:
-          'ربات داخل کانال/گروه عضو است ولی ادمین نیست.\nربات را ادمین کنید و دسترسی مشاهدهٔ اعضا را بدهید.',
+          'ربات داخل کانال/گروه عضو است ولی ادمین نیست.\nربات را ادمین کنید و دسترسی مشاهدهٔ اعضا (و برای گروه: دعوت کاربران) را بدهید.',
       };
     }
   } catch (e) {
     return {
       ok: false,
       error:
-        'ربات داخل کانال/گروه عضو نیست یا دسترسی ندارد.\nربات را عضو و ادمین کنید (مشاهده اعضا).\n\n' +
+        'ربات داخل کانال/گروه عضو نیست یا دسترسی ندارد.\nربات را عضو و ادمین کنید.\n\n' +
         ((e && (e.message || e.description)) || ''),
     };
+  }
+
+  // لینک دعوت برای گروه/کانال خصوصی اگر نباشد
+  if (!inviteLink) {
+    try {
+      const exp = await api.exportChatInviteLink({ chat_id: chatId });
+      const expUrl = typeof exp === 'string' ? exp : exp && (exp.invite_link || exp.inviteLink);
+      if (expUrl) inviteLink = String(expUrl);
+    } catch (_e) {
+      try {
+        const created = await api.createChatInviteLink({
+          chat_id: chatId,
+          name: 'force-join',
+        });
+        const u = created && (created.invite_link || created.inviteLink);
+        if (u) inviteLink = String(u);
+      } catch (_e2) {}
+    }
   }
 
   let memberCount = 0;
   try {
     memberCount = await api.getChatMemberCount({ chat_id: chatId });
   } catch (e) {
-    return {
-      ok: false,
-      error:
-        'نتوانستم تعداد اعضا را بخوانم. دسترسی مشاهدهٔ اعضا را برای ربات فعال کنید.\n\n' +
-        ((e && (e.message || e.description)) || ''),
-    };
+    // برای گروه گاهی بدون برخی دسترسی‌ها fail می‌شود — مانع ثبت کمپین نشود
+    if (chatTypeFinal === 'group' || chatTypeFinal === 'supergroup') {
+      memberCount = 0;
+      console.error('getChatMemberCount soft-fail group', chatId, e);
+    } else {
+      return {
+        ok: false,
+        error:
+          'نتوانستم تعداد اعضا را بخوانم. دسترسی مشاهدهٔ اعضا را برای ربات فعال کنید.\n\n' +
+          ((e && (e.message || e.description)) || ''),
+      };
+    }
   }
 
   return {
@@ -1670,6 +1709,8 @@ export async function inspectChannelForForceJoin(parsed) {
     username,
     inviteLink: inviteLink || (username ? 'https://t.me/' + username : null),
     memberCount: Number(memberCount) || 0,
+    chatType: chatTypeFinal,
+    isGroup: chatTypeFinal === 'group' || chatTypeFinal === 'supergroup',
   };
 }
 
@@ -1684,7 +1725,7 @@ export async function isUserMemberOfChat(chatId, userId) {
     cid = Number(String(cid).trim());
   }
   if (cid == null || cid === '' || (typeof cid === 'number' && !Number.isFinite(cid))) {
-    return { member: false, status: null, error: 'آیدی کانال نامعتبر', checked: false };
+    return { member: false, status: null, error: 'آیدی کانال/گروه نامعتبر', checked: false };
   }
 
   const attempts = [cid];
