@@ -2060,61 +2060,60 @@ export async function forceJoinNeedGate(userId) {
 }
 
 async function finishShadowCampaignItem(st, item, channels) {
-  // قفل یک‌باره پایان — جلوگیری از دوبار advance
   const finKey = 'fj_sfin:' + String(item.id);
-  const already = await settingGet(finKey, '');
-  if (already === '1') {
-    // already finished; ensure index advanced
-    let idx = Number(st.currentIndex) || 0;
-    while (idx < st.items.length && st.items[idx] && st.items[idx].active === false) idx++;
-    if (idx !== Number(st.currentIndex)) {
-      st.currentIndex = idx;
-      if (idx >= st.items.length) st.active = false;
-      await saveShadowForceJoinState(st);
-    }
-    return { finishedQueue: !st.active || idx >= st.items.length, already: true };
-  }
-  await settingSet(finKey, '1');
-
-  item.active = false;
-  item.endedAt = new Date().toISOString();
-  // find item index by id (safer than trusting currentIndex alone)
   let idx = Number(st.currentIndex) || 0;
   for (let i = 0; i < st.items.length; i++) {
     if (st.items[i] && String(st.items[i].id) === String(item.id)) {
       idx = i;
-      st.items[i] = item;
       break;
     }
   }
-  await pushForceJoinHistory({
-    id: item.id,
-    title: forceJoinTitlesText({ channels: channels }),
-    channels: (channels || []).map(function (c) {
-      return { chatId: c.chatId, title: c.title, username: c.username };
-    }),
-    chatId: channels && channels[0] ? channels[0].chatId : null,
-    targetCount: item.targetCount,
-    confirmedCount: item.confirmedCount,
-    startMembers: item.startMembers,
-    endedAt: item.endedAt,
-    hidden: true,
-  });
+
+  // همیشه آیتم را ببند و ایندکس را جلو ببر — قبل از هر کار جانبی
+  item.active = false;
+  item.endedAt = item.endedAt || new Date().toISOString();
+  st.items[idx] = item;
 
   let next = idx + 1;
   while (next < st.items.length && st.items[next] && st.items[next].active === false) next++;
   if (next >= st.items.length) {
     st.active = false;
     st.currentIndex = next;
-    await saveShadowForceJoinState(st);
-    return { finishedQueue: true };
+  } else {
+    st.currentIndex = next;
+    if (st.items[next]) st.items[next].active = true;
+    st.active = true;
   }
-  // activate next explicitly
-  st.currentIndex = next;
-  if (st.items[next]) st.items[next].active = true;
-  st.active = true;
+
+  const already = await settingGet(finKey, '');
   await saveShadowForceJoinState(st);
-  return { finishedQueue: false, nextId: st.items[next] && st.items[next].id };
+  if (already === '1') {
+    return { finishedQueue: !st.active || next >= st.items.length, already: true, nextId: st.items[next] && st.items[next].id };
+  }
+  await settingSet(finKey, '1');
+
+  try {
+    await pushForceJoinHistory({
+      id: item.id,
+      title: forceJoinTitlesText({ channels: channels }),
+      channels: (channels || []).map(function (c) {
+        return { chatId: c.chatId, title: c.title, username: c.username };
+      }),
+      chatId: channels && channels[0] ? channels[0].chatId : null,
+      targetCount: item.targetCount,
+      confirmedCount: item.confirmedCount,
+      startMembers: item.startMembers,
+      endedAt: item.endedAt,
+      hidden: true,
+    });
+  } catch (eHist) {
+    console.error('finishShadow history', eHist);
+  }
+
+  return {
+    finishedQueue: !st.active || next >= st.items.length,
+    nextId: st.items[next] && st.items[next].id,
+  };
 }
 
 export async function confirmForceJoinUser(userId) {

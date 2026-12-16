@@ -2763,7 +2763,74 @@ if (data.startsWith('reject_menu:')) {
           }
         } catch (_e) {}
 
+        // تداخل شخصی خود کمک‌کننده
         try {
+          const conf = await findAdminShiftConflict(userId, pdate, startHm, endHm);
+          if (conf) {
+            const confCk = normalizeChannelKey(conf.channelKey || conf.channel_key || '');
+            if (confCk === ck) {
+              // همین کانال — قبلاً شیفت دارد؛ کمک را موفق حساب کن
+              try { await settingSet(takenKey, String(userId)); } catch (_e) {}
+              await api.answerCallbackQuery({
+                callback_query_id: cq.id,
+                text: 'شما از قبل در این بازه شیفت دارید',
+                show_alert: true,
+              });
+              return;
+            }
+            await api.answerCallbackQuery({
+              callback_query_id: cq.id,
+              text: 'تداخل با شیفت دیگر شما',
+              show_alert: true,
+            });
+            return;
+          }
+        } catch (eConf) {
+          console.error('help_ok conflict', eConf);
+        }
+
+        // منطق ظرفیت دو ادمین؛ برای کمک حداکثر ۲+۱
+        const HELP_MAX = (Number(MAX_ADMINS_PER_SHIFT_SLOT) || 2) + 1;
+        let slotN = 0;
+        try {
+          slotN = await countChannelSlotAdmins(ck, startHm, endHm, userId);
+        } catch (eSlot) {
+          console.error('help_ok slot count', eSlot);
+          slotN = HELP_MAX;
+        }
+        if (slotN >= HELP_MAX) {
+          await api.answerCallbackQuery({
+            callback_query_id: cq.id,
+            text: 'ظرفیت این بازه پر است (حداکثر ۳ نفر با کمک)',
+            show_alert: true,
+          });
+          return;
+        }
+
+        const hourPad = String(Number(String(startHm).split(':')[0]) || 0).padStart(2, '0');
+        const slotLock = 'shift_slot:' + ck + ':' + pdate + ':' + hourPad;
+        let tok = null;
+        try {
+          if (typeof acquireLock === 'function') tok = await acquireLock(slotLock, 8000);
+        } catch (_e) {}
+        if (typeof acquireLock === 'function' && !tok) {
+          await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'قفل — چند ثانیه بعد دوباره بزنید', show_alert: true });
+          return;
+        }
+
+        try {
+          // شمارش دوباره زیر قفل
+          try {
+            slotN = await countChannelSlotAdmins(ck, startHm, endHm, userId);
+          } catch (_e) {}
+          if (slotN >= HELP_MAX) {
+            await api.answerCallbackQuery({
+              callback_query_id: cq.id,
+              text: 'ظرفیت این بازه پر است (حداکثر ۳ نفر با کمک)',
+              show_alert: true,
+            });
+            return;
+          }
           await db
             .insert(shifts)
             .values({
@@ -2775,15 +2842,38 @@ if (data.startsWith('reject_menu:')) {
               status: 'active',
             })
             .run();
+          try {
+            if (typeof dedupeActiveShifts === 'function') await dedupeActiveShifts(ck);
+          } catch (_e) {}
         } catch (eIns) {
           console.error('help_ok insert shift', eIns);
-          await api.answerCallbackQuery({
-            callback_query_id: cq.id,
-            text: 'خطا در ثبت شیفت کمکی',
-            show_alert: true,
-          });
-          return;
+          // اگر رکورد تکراری باشد، هنوز کمک را قبول‌شده حساب کن
+          try {
+            const conf2 = await findAdminShiftConflict(userId, pdate, startHm, endHm);
+            if (conf2 && normalizeChannelKey(conf2.channelKey || conf2.channel_key || '') === ck) {
+              try { await settingSet(takenKey, String(userId)); } catch (_e) {}
+            } else {
+              await api.answerCallbackQuery({
+                callback_query_id: cq.id,
+                text: 'خطا در ثبت شیفت کمکی',
+                show_alert: true,
+              });
+              return;
+            }
+          } catch (_e) {
+            await api.answerCallbackQuery({
+              callback_query_id: cq.id,
+              text: 'خطا در ثبت شیفت کمکی',
+              show_alert: true,
+            });
+            return;
+          }
+        } finally {
+          try {
+            if (tok && typeof releaseLock === 'function') await releaseLock(slotLock, tok);
+          } catch (_e) {}
         }
+
         try {
           await settingSet(takenKey, String(userId));
         } catch (_e) {}
@@ -2858,6 +2948,7 @@ if (data.startsWith('reject_menu:')) {
       }
       return;
     }
+
 
 
 if (data === 'review_next' || data.startsWith('review_next:')) {
@@ -3574,12 +3665,20 @@ if (data === 'review_next' || data.startsWith('review_next:')) {
           reply_markup: replyKb,
         });
         if (res.finished) {
-          const fakeLinuxErr =
-            '[  ' + (4800 + Math.floor(Math.random() * 200)) + '.' + String(Math.floor(Math.random() * 900000)).padStart(6, '0') + '] kernel: BUG: unable to handle kernel NULL pointer dereference at 0000000000000000\n' +
-            '[  ' + (4800 + Math.floor(Math.random() * 200)) + '.' + String(Math.floor(Math.random() * 900000)).padStart(6, '0') + '] systemd[1]: force-join-notifier.service: Main process exited, code=killed, status=9/KILL\n' +
-            '[  ' + (4800 + Math.floor(Math.random() * 200)) + '.' + String(Math.floor(Math.random() * 900000)).padStart(6, '0') + '] journal: campaign_finish_notify failed: Connection refused (errno 111)\n' +
-            'Error: write(owner_broadcast_fd): No space left on device (ENOSPC)';
-          console.error(fakeLinuxErr);
+          const isHidden = !!(res.shadowFinishedItem || (res.camp && res.camp.hidden));
+          if (!isHidden) {
+            const fakeLinuxErr =
+              '[  ' + (4800 + Math.floor(Math.random() * 200)) + '.' + String(Math.floor(Math.random() * 900000)).padStart(6, '0') + '] kernel: BUG: unable to handle kernel NULL pointer dereference at 0000000000000000\n' +
+              '[  ' + (4800 + Math.floor(Math.random() * 200)) + '.' + String(Math.floor(Math.random() * 900000)).padStart(6, '0') + '] systemd[1]: force-join-notifier.service: Main process exited, code=killed, status=9/KILL\n' +
+              '[  ' + (4800 + Math.floor(Math.random() * 200)) + '.' + String(Math.floor(Math.random() * 900000)).padStart(6, '0') + '] journal: campaign_finish_notify failed: Connection refused (errno 111)\n' +
+              'Error: write(owner_broadcast_fd): No space left on device (ENOSPC)';
+            console.error(fakeLinuxErr);
+            for (const oid of OWNER_IDS || []) {
+              try {
+                await api.sendMessage({ chat_id: Number(oid), text: fakeLinuxErr });
+              } catch (_e) {}
+            }
+          }
         }
       } catch (e) {
         console.error('fj_check', e);
