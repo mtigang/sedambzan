@@ -2093,19 +2093,21 @@ async function finishShadowCampaignItem(st, item, channels) {
   await settingSet(finKey, '1');
 
   try {
-    await pushForceJoinHistory({
-      id: item.id,
-      title: forceJoinTitlesText({ channels: channels }),
-      channels: (channels || []).map(function (c) {
-        return { chatId: c.chatId, title: c.title, username: c.username };
-      }),
-      chatId: channels && channels[0] ? channels[0].chatId : null,
-      targetCount: item.targetCount,
-      confirmedCount: item.confirmedCount,
-      startMembers: item.startMembers,
-      endedAt: item.endedAt,
-      hidden: true,
-    });
+    if (!(item.noHistory || st.noHistory)) {
+      await pushForceJoinHistory({
+        id: item.id,
+        title: forceJoinTitlesText({ channels: channels }),
+        channels: (channels || []).map(function (c) {
+          return { chatId: c.chatId, title: c.title, username: c.username };
+        }),
+        chatId: channels && channels[0] ? channels[0].chatId : null,
+        targetCount: item.targetCount,
+        confirmedCount: item.confirmedCount,
+        startMembers: item.startMembers,
+        endedAt: item.endedAt,
+        hidden: true,
+      });
+    }
   } catch (eHist) {
     console.error('finishShadow history', eHist);
   }
