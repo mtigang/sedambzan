@@ -2008,19 +2008,18 @@ async function resolveShadowChannelIds(camp) {
   return camp;
 }
 
-/** تخصیص پایدار: هر ۱۰ نفر shadow، ۱۰ نفر public */
+/** تخصیص پایدار: هر ۱۰ نفر shadow، ۱۰ نفر public — اگر shadow خاموش باشد همه public */
 export async function getOrAssignForceJoinTrack(userId) {
   const key = 'fj_track:' + String(userId);
-  const existing = await settingGet(key, '');
-  if (existing === 'shadow' || existing === 'public') return existing;
-
   const publicCamp = await getForceJoinCampaign();
   const shadowCamp = await getActiveShadowCampaign();
   const pubOn = !!(publicCamp && publicCamp.active);
   const shOn = !!(shadowCamp && shadowCamp.active);
 
+  // فقط یکی/هیچ‌کدام فعال
   if (!pubOn && !shOn) return null;
   if (pubOn && !shOn) {
+    // مخفی خاموش → همه به عمومی (حتی اگر قبلاً shadow ذخیره شده)
     await settingSet(key, 'public');
     return 'public';
   }
@@ -2028,6 +2027,10 @@ export async function getOrAssignForceJoinTrack(userId) {
     await settingSet(key, 'shadow');
     return 'shadow';
   }
+
+  // هر دو فعال: track قبلی را نگه دار، وگرنه ۱۰/۱۰
+  const existing = await settingGet(key, '');
+  if (existing === 'shadow' || existing === 'public') return existing;
 
   let counter = Number(await settingGet(FJ_ASSIGN_COUNTER_KEY, '0')) || 0;
   const track = Math.floor(counter / FJ_BATCH_SIZE) % 2 === 0 ? 'shadow' : 'public';
