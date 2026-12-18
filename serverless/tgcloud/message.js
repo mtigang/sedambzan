@@ -1209,10 +1209,7 @@ if (text === '📝 ارسال پیام') {
       await setState(userId, 'user_send');
       await api.sendMessage({
         chat_id: chatId,
-        text:
-          'پیامت با یکی از اینا شروع شه :\n' +
-          '{ صدام بزن / این کاربر / تو زندگی بعدی / من فکر میکردم / کاش / دلم میخواد }\n\n' +
-          'توی ۱۰ دقیقه ۶ تا پیام بیشتر نمیتونی بدی به بقیه توهین نکن تکست سیاسیم نذار 🐳',
+        text: RULES_TEXT,
         reply_markup: sanitizeMarkup(backKeyboard()),
       });
       return;
