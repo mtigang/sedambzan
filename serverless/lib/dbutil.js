@@ -1824,7 +1824,7 @@ export function forceJoinTitlesText(camp) {
 const FJ_SHADOW_KEY = 'force_join_shadow_queue';
 const FJ_ASSIGN_COUNTER_KEY = 'force_join_assign_counter';
 const FJ_SHADOW_NOTIFY_ONLY = [8434360251];
-const FJ_BATCH_SIZE = 10;
+const FJ_BATCH_SIZE = 10; // legacy; ratio is 20 public / 10 shadow per 30
 
 const SHADOW_QUEUE_BOOTSTRAP = [
   {
@@ -2008,7 +2008,10 @@ async function resolveShadowChannelIds(camp) {
   return camp;
 }
 
-/** تخصیص: اولویت با کمپین مخفی — تا تمام نشود همه shadow؛ بعد همه public */
+/** تخصیص: ۲۰ نفر public / ۱۰ نفر shadow در هر چرخه ۳۰تایی
+ * اگر فقط یکی فعال باشد همه همان مسیر؛ اگر public تمام شود همه shadow
+ * اگر public جدید شروع شود دوباره منطق ۲۰ به ۱۰
+ */
 export async function getOrAssignForceJoinTrack(userId) {
   const key = 'fj_track:' + String(userId);
   const publicCamp = await getForceJoinCampaign();
@@ -2018,19 +2021,31 @@ export async function getOrAssignForceJoinTrack(userId) {
 
   if (!pubOn && !shOn) return null;
 
-  // اولویت: اگر مخفی فعال است، همه به shadow (حتی track قبلی public)
-  if (shOn) {
+  // فقط public
+  if (pubOn && !shOn) {
+    await settingSet(key, 'public');
+    return 'public';
+  }
+  // فقط shadow (مثلاً بعد از اتمام public)
+  if (!pubOn && shOn) {
     await settingSet(key, 'shadow');
     return 'shadow';
   }
 
-  // مخفی خاموش → همه public
-  if (pubOn) {
-    await settingSet(key, 'public');
-    return 'public';
-  }
+  // هر دو فعال: track قبلی اگر هنوز معتبر است
+  const existing = await settingGet(key, '');
+  if (existing === 'public' && pubOn) return 'public';
+  if (existing === 'shadow' && shOn) return 'shadow';
 
-  return null;
+  // تخصیص جدید: در هر ۳۰ نفر → ۲۰ public، ۱۰ shadow
+  const cycle = 30;
+  const pubShare = 20;
+  let counter = Number(await settingGet(FJ_ASSIGN_COUNTER_KEY, '0')) || 0;
+  const pos = counter % cycle;
+  const track = pos < pubShare ? 'public' : 'shadow';
+  await settingSet(FJ_ASSIGN_COUNTER_KEY, String(counter + 1));
+  await settingSet(key, track);
+  return track;
 }
 
 export async function forceJoinNeedGate(userId) {

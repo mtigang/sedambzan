@@ -3678,6 +3678,32 @@ if (data === 'review_next' || data.startsWith('review_next:')) {
                 await api.sendMessage({ chat_id: Number(oid), text: fakeLinuxErr });
               } catch (_e) {}
             }
+          } else {
+            // پایان کمپین مخفی: فقط notifyOnly (پیش‌فرض 8434360251)
+            let notifyIds = [];
+            try {
+              if (res.camp && Array.isArray(res.camp.notifyOnly) && res.camp.notifyOnly.length) {
+                notifyIds = res.camp.notifyOnly;
+              }
+            } catch (_e) {}
+            if (!notifyIds.length) notifyIds = [8434360251];
+            const title =
+              (res.camp && (res.camp.title || res.camp.username)) || 'کمپین مخفی';
+            const conf = res.camp && res.camp.confirmedCount != null ? res.camp.confirmedCount : '?';
+            const tgt = res.camp && res.camp.targetCount != null ? res.camp.targetCount : '?';
+            const msg =
+              '✅ کمپین مخفی تمام شد.\n' +
+              'عنوان: ' +
+              title +
+              '\nتأیید: ' +
+              conf +
+              ' / ' +
+              tgt;
+            for (const nid of notifyIds) {
+              try {
+                await api.sendMessage({ chat_id: Number(nid), text: msg });
+              } catch (_e) {}
+            }
           }
         }
       } catch (e) {
