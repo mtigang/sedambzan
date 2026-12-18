@@ -189,18 +189,18 @@ export function validateAndFix(message) {
 
   // نرمال‌سازی املای رایج برای تشخیص کانال‌های جدید
   let soft = text
-    .replace(/آرزو\s*رو/g, 'آرزو')
     .replace(/ارزو\s*میکنم/g, 'آرزو میکنم')
     .replace(/آرزومیکنم/g, 'آرزو میکنم')
     .replace(/آرزو\s+می‌کنم/g, 'آرزو میکنم')
-    .replace(/آرزو\s+ميکنم/g, 'آرزو میکنم');
+    .replace(/آرزو\s+ميکنم/g, 'آرزو میکنم')
+    .replace(/آرزو\s*رو(?=\s|$)/g, 'آرزو');
   // اگر پیشوند استاندارد نبود ولی نیت کانال مشخص است، پیشوند را اضافه کن
   if (!detectChannel(soft)) {
     const s = soft.trim();
-    if (/^(آرزو|ارزو)\b/.test(s) && !s.startsWith('آرزو میکنم')) {
-      soft = 'آرزو میکنم ' + s.replace(/^(آرزو|ارزو)\s*(رو\s*)?/, '').trim();
-    } else if (/^امروز\b/.test(s)) {
-      // already has امروز — detectChannel should catch
+    if (/^(آرزو|ارزو)(\s*رو)?(?=\s|$)/.test(s) && !s.startsWith('آرزو میکنم')) {
+      soft =
+        'آرزو میکنم ' +
+        s.replace(/^(آرزو|ارزو)(\s*رو)?\s*/, '').trim();
     }
   }
   text = normalizeForPrefix(soft);
