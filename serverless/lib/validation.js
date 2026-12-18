@@ -207,10 +207,25 @@ export function validateAndFix(message) {
 
   const ch = detectChannel(text);
   if (!ch) {
+    const softTrim = String(soft || text || '').trim();
+    let extra = '';
+    if (/^امروز/.test(softTrim) || /امروز/.test(softTrim)) {
+      extra =
+        '\n\nراهنمای کانال امروز:\n' +
+        'قالب درست: امروز [متن] کاملا [همان متن]\n' +
+        'مثال: امروز خواب‌آلود کاملا خواب‌آلود';
+    } else if (/^آرزو|^ارزو/.test(softTrim)) {
+      extra =
+        '\n\nراهنمای آرزو میکنم:\n' +
+        'قالب: آرزو میکنم [متن] .\n' +
+        'مثال: آرزو میکنم برگرده .';
+    }
     return {
       ok: false,
       error:
-        '🚫 پیام باید با یکی از این‌ها شروع شود:\n• صدام بزن\n• این کاربر\n• تو زندگی بعدی\n• من فکر میکردم\n• کاش\n• دلم میخواد\n• امروز\n• آرزو میکنم',
+        '🚫 پیام باید با یکی از این‌ها شروع شود:\n' +
+        '● صدام بزن\n● این کاربر\n● تو زندگی بعدی\n● من فکر میکردم\n● کاش\n● دلم میخواد\n● امروز\n● آرزو میکنم' +
+        extra,
     };
   }
   if (hasLink(entities, text)) {
@@ -262,17 +277,24 @@ export function validateAndFix(message) {
     content = 'آرزو میکنم ' + body + ' .';
   } else if (ch.key === 'emrooz') {
     // قالب: امروز {متن} کاملا {متن}
-    // اگر قبلاً «کاملا» داخل متن باشد، بخش کاربر را استخراج کن
     let userPart = body;
     const m = body.match(/^(.+?)\s+کاملا\s+(.+)$/);
     if (m) {
-      // ترجیح بخش اول به‌عنوان متن کاربر
       userPart = m[1].trim();
       if (!userPart && m[2]) userPart = m[2].trim();
     } else {
       userPart = body.replace(/\s*کاملا\s*/g, ' ').replace(/\s+/g, ' ').trim();
     }
     userPart = userPart.replace(/\s*[.]\s*$/, '').trim();
+    if (!userPart) {
+      return {
+        ok: false,
+        error:
+          '🚫 قالب کانال «امروز» ناقص است.\n\n' +
+          'درست:\nامروز خواب‌آلود کاملا خواب‌آلود\n\n' +
+          'یعنی: امروز + متن شما + کاملا + همان متن',
+      };
+    }
     content = 'امروز ' + userPart + ' کاملا ' + userPart;
   } else {
     // قالب عمومی قبلی: پیشوند + بدنه + « .»

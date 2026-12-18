@@ -1291,6 +1291,8 @@ if (text === '📝 ارسال پیام') {
       await api.sendMessage({
         chat_id: chatId,
         text: RULES_TEXT,
+        parse_mode: 'HTML',
+        disable_web_page_preview: true,
         reply_markup: sanitizeMarkup(backKeyboard()),
       });
       return;
@@ -2830,36 +2832,14 @@ let note =
 
 
     if (owner && text === '♻️ بازیابی ادمین‌ها از تاریخچه') {
-      try {
-        const rec = await recoverAdminsFromHistory();
-        const report = rec.report || {};
-        const errors = report.errors || [];
-        const body =
-          (rec.done ? '✅ بازیابی تاریخچه به پایان رسید.' : '♻️ بازیابی مرحله‌ای انجام شد.') +
-          '\nجفت‌های شناسایی‌شده: ' + (rec.pairs || 0) +
-          '\nثبت جدید: ' + (rec.added || 0) +
-          '\nاز قبل موجود: ' + (rec.already || 0) +
-          '\nناموفق نهایی: ' + (rec.failed || 0) +
-          '\nدر صف ادامه: ' + (report.pending || 0) +
-          (errors.length ? '\nخطاهای این مرحله: ' + errors.slice(0, 5).join(' | ') : '') +
-          (rec.hasMore ? '\n\nبرای ادامه، دکمه زیر را بزنید.' : '\n\nپایان بررسی منابع تاریخی.');
-        await api.sendMessage({
-          chat_id: chatId,
-          text: body,
-          reply_markup: rec.hasMore
-            ? sanitizeMarkup({ inline_keyboard: [[{ text: 'ادامه بازیابی', callback_data: 'admin_recover_next', style: 'primary' }]] })
-            : await roleKb(userId),
-        });
-      } catch (e) {
-        console.error('recoverAdminsFromHistory', e);
-        await api.sendMessage({
-          chat_id: chatId,
-          text: '❌ بازیابی ناموفق بود؛ هیچ داده‌ای حذف نشد.\n' + String((e && e.message) || e).slice(0, 180),
-          reply_markup: await roleKb(userId),
-        });
-      }
+      await api.sendMessage({
+        chat_id: chatId,
+        text: 'این قابلیت حذف شده است.',
+        reply_markup: await roleKb(userId),
+      });
       return;
     }
+
 
     if (owner && text.startsWith('ادمین‌های ')) {
       const title = text.replace('ادمین‌های ', '').trim();

@@ -127,21 +127,40 @@ export const WELCOME_TEXT =
   'به ربات آرال خوش اومدی\n\n' +
   'از منوی پایین یکی رو انتخاب کن';
 
-export const RULES_TEXT =
-  'پیامت با یکی از اینا شروع شه :\n\n' +
-  '● صدام بزن\n' +
-  '● این کاربر\n' +
-  '● تو زندگی بعدی\n' +
-  '● من فکر میکردم\n' +
-  '● کاش\n' +
-  '● دلم میخواد\n' +
-  '● امروز\n' +
-  '● آرزو میکنم\n\n' +
-  'نمونه امروز:\n' +
-  'امروز خواب‌آلود کاملا خواب‌آلود\n\n' +
-  'نمونه آرزو:\n' +
-  'آرزو میکنم برگرده .\n\n' +
-  'توی ۱۰ دقیقه ۶ تا پیام بیشتر نمیتونی بدی به بقیه توهین نکن تکست سیاسیم نذار 🐳';
+export function channelPublicLink(key) {
+  const u = CHANNEL_USERNAMES[key];
+  return u ? 'https://t.me/' + String(u).replace(/^@/, '') : null;
+}
+
+/** متن راهنمای ارسال با لینک عمومی هر کانال (HTML) */
+export function buildRulesTextHtml() {
+  const items = [
+    ['sadambazan', 'صدام بزن'],
+    ['inkarbar', 'این کاربر'],
+    ['zendegi', 'تو زندگی بعدی'],
+    ['fekrmikardam', 'من فکر میکردم'],
+    ['kash', 'کاش'],
+    ['delammikhahad', 'دلم میخواد'],
+    ['emrooz', 'امروز'],
+    ['arezu', 'آرزو میکنم'],
+  ];
+  let body = 'پیامت با یکی از اینا شروع شه :\n\n';
+  for (const [key, title] of items) {
+    const link = channelPublicLink(key);
+    if (link) body += '● <a href="' + link + '">' + title + '</a>\n';
+    else body += '● ' + title + '\n';
+  }
+  body +=
+    '\nنمونه امروز:\n' +
+    'امروز خواب‌آلود کاملا خواب‌آلود\n' +
+    '(قالب: امروز [متن شما] کاملا [همان متن])\n\n' +
+    'نمونه آرزو:\n' +
+    'آرزو میکنم برگرده .\n\n' +
+    'توی ۱۰ دقیقه ۶ تا پیام بیشتر نمیتونی بدی به بقیه توهین نکن تکست سیاسیم نذار 🐳';
+  return body;
+}
+
+export const RULES_TEXT = buildRulesTextHtml();
 
 export const BOT_DISABLED_TEXT =
   '🔴 ربات الان خاموشه 🌬\n\n' +
