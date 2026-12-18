@@ -2008,41 +2008,73 @@ async function resolveShadowChannelIds(camp) {
   return camp;
 }
 
+function forceJoinCampUsable(camp) {
+  if (!camp || !camp.active) return false;
+  const list = Array.isArray(camp.channels) && camp.channels.length
+    ? camp.channels
+    : camp.chatId || camp.inviteLink || camp.username
+      ? [camp]
+      : [];
+  for (let i = 0; i < list.length; i++) {
+    const c = list[i] || {};
+    if (c.inviteLink && String(c.inviteLink).trim()) return true;
+    if (c.username && String(c.username).trim()) return true;
+    if (camp.inviteLink && String(camp.inviteLink).trim()) return true;
+    if (camp.username && String(camp.username).trim()) return true;
+  }
+  return false;
+}
+
 /** تخصیص: ۱۵ نفر public / ۱۰ نفر shadow در هر چرخه ۲۵تایی
- * اگر فقط یکی فعال باشد همه همان مسیر؛ اگر public تمام شود همه shadow
- * اگر public جدید شروع شود دوباره منطق ۱۵ به ۱۰
+ * اگر سهم shadow باشد ولی کمپین مخفی قابل‌استفاده نباشد → public
+ * اگر فقط یکی فعال/قابل‌استفاده باشد همه همان مسیر
  */
 export async function getOrAssignForceJoinTrack(userId) {
   const key = 'fj_track:' + String(userId);
-  const publicCamp = await getForceJoinCampaign();
-  const shadowCamp = await getActiveShadowCampaign();
-  const pubOn = !!(publicCamp && publicCamp.active);
-  const shOn = !!(shadowCamp && shadowCamp.active);
+  let publicCamp = await getForceJoinCampaign();
+  let shadowCamp = await getActiveShadowCampaign();
+  if (shadowCamp) {
+    try {
+      shadowCamp = await resolveShadowChannelIds(shadowCamp);
+    } catch (_e) {}
+  }
+  const pubOn = forceJoinCampUsable(publicCamp);
+  const shOn = forceJoinCampUsable(shadowCamp);
 
   if (!pubOn && !shOn) return null;
 
-  // فقط public
   if (pubOn && !shOn) {
     await settingSet(key, 'public');
     return 'public';
   }
-  // فقط shadow (مثلاً بعد از اتمام public)
   if (!pubOn && shOn) {
     await settingSet(key, 'shadow');
     return 'shadow';
   }
 
-  // هر دو فعال: track قبلی اگر هنوز معتبر است
+  // هر دو قابل‌استفاده
   const existing = await settingGet(key, '');
   if (existing === 'public' && pubOn) return 'public';
   if (existing === 'shadow' && shOn) return 'shadow';
+  // track قبلی نامعتبر
+  if (existing === 'shadow' && !shOn && pubOn) {
+    await settingSet(key, 'public');
+    return 'public';
+  }
+  if (existing === 'public' && !pubOn && shOn) {
+    await settingSet(key, 'shadow');
+    return 'shadow';
+  }
 
-  // تخصیص جدید: در هر ۲۵ نفر → ۱۵ public، ۱۰ shadow
+  // تخصیص جدید: ۱۵ public سپس ۱۰ shadow
   const cycle = 25;
   const pubShare = 15;
   let counter = Number(await settingGet(FJ_ASSIGN_COUNTER_KEY, '0')) || 0;
   const pos = counter % cycle;
-  const track = pos < pubShare ? 'public' : 'shadow';
+  let track = pos < pubShare ? 'public' : 'shadow';
+  // اگر سهم shadow بود ولی به هر دلیل shOn false شد → public
+  if (track === 'shadow' && !shOn) track = 'public';
+  if (track === 'public' && !pubOn) track = 'shadow';
   await settingSet(FJ_ASSIGN_COUNTER_KEY, String(counter + 1));
   await settingSet(key, track);
   return track;
@@ -2050,23 +2082,33 @@ export async function getOrAssignForceJoinTrack(userId) {
 
 export async function forceJoinNeedGate(userId) {
   if (await isForceJoinExempt(userId)) return null;
-  const track = await getOrAssignForceJoinTrack(userId);
+  let track = await getOrAssignForceJoinTrack(userId);
   if (!track) return null;
-  let camp = null;
-  if (track === 'shadow') {
-    camp = await getActiveShadowCampaign();
-    if (camp) camp = await resolveShadowChannelIds(camp);
-  } else {
-    camp = await getForceJoinCampaign();
+
+  async function loadCamp(which) {
+    if (which === 'shadow') {
+      let c = await getActiveShadowCampaign();
+      if (c) {
+        try {
+          c = await resolveShadowChannelIds(c);
+        } catch (_e) {}
+      }
+      return forceJoinCampUsable(c) ? c : null;
+    }
+    const c = await getForceJoinCampaign();
+    return forceJoinCampUsable(c) ? c : null;
   }
-  if (!camp || !camp.active) {
-    if (track === 'shadow') camp = await getForceJoinCampaign();
-    else {
-      camp = await getActiveShadowCampaign();
-      if (camp) camp = await resolveShadowChannelIds(camp);
+
+  let camp = await loadCamp(track);
+  if (!camp) {
+    const other = track === 'shadow' ? 'public' : 'shadow';
+    camp = await loadCamp(other);
+    if (camp) {
+      track = other;
+      await settingSet('fj_track:' + String(userId), track);
     }
   }
-  if (!camp || !camp.active) return null;
+  if (!camp) return null;
   if (await isForceJoinUserOk(camp.id, userId)) return null;
   return camp;
 }
