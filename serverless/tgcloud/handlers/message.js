@@ -117,6 +117,11 @@ import {
   assertSubLeaderChannel,
 } from 'lib/subleader';
 import {
+  requireSubLeaderChannel,
+  slpMainKeyboard,
+  buildHomeText,
+} from 'lib/subleader_panel';
+import {
   ensureChannelsSeeded,
   maybeDeliverPassiveAnnounce,
   activateUserAnnouncement,
@@ -3268,6 +3273,26 @@ let note =
         return;
       }
       const chTitle = (DEFAULT_CHANNELS[myCh] && DEFAULT_CHANNELS[myCh].title) || myCh;
+
+
+      if (text === '📋 پنل مدیریت' || text === 'پنل مدیریت') {
+        try {
+          const body = await buildHomeText(myCh);
+          await api.sendMessage({
+            chat_id: chatId,
+            text: body,
+            reply_markup: slpMainKeyboard(),
+          });
+        } catch (e) {
+          console.error('sl panel home', e);
+          await api.sendMessage({
+            chat_id: chatId,
+            text: 'خطا در باز کردن پنل.',
+            reply_markup: sanitizeMarkup(subLeaderKeyboard()),
+          });
+        }
+        return;
+      }
 
       if (text === '👥 ادمین‌های من') {
         const { admins, channelKey } = await subLeaderAdmins(userId);

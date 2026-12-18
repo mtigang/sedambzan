@@ -145,8 +145,24 @@ import {
   subLeaderAdmins,
   listActiveSubLeaders,
 } from 'lib/subleader';
+import {
+  requireSubLeaderChannel,
+  slpMainKeyboard,
+  slpNavKeyboard,
+  slpPerfKeyboard,
+  slpToolsKeyboard,
+  buildHomeText,
+  buildChannelStatsText,
+  buildPerfSummaryText,
+  buildAdminDetailText,
+  buildAdminsListText,
+  buildAdminsInline,
+  buildHelpText,
+} from 'lib/subleader_panel';
 import { tehranNow, inRange, periodDateStr, formatTsJalali, sortShiftsByPeriod, toJalaliDisplay, periodOrd, isWorkHours, normHm, getWorkHoursConfig, buildAvailableShiftSlots, getShiftDayMode } from 'lib/time';
-import { DEFAULT_CHANNELS, OWNER_IDS, CHANNEL_IDS } from 'lib/config';
+import { DEFAULT_CHANNELS, OWNER_IDS, CHANNEL_IDS , RULES_TEXT } from 'lib/config';
+// RULES_TEXT used by slp panel
+
 import {
   buildWeeklyHrReport,
   formatWeeklyHrMessages,
@@ -317,6 +333,175 @@ export default async function (cq) {
     // —— هندلرهای کمکی (بن / حذف / ناوبری) ——
 
     
+
+    // —— پنل این‌لاین ساب‌لیدر (slp:*) ——
+    if (data === 'slp:home' || data.startsWith('slp:')) {
+      const ck = await requireSubLeaderChannel(userId);
+      if (!ck) {
+        await api.answerCallbackQuery({
+          callback_query_id: cq.id,
+          text: 'دسترسی ساب‌لیدر فعال نیست',
+          show_alert: true,
+        });
+        return;
+      }
+      const chatId = cq.message && cq.message.chat && cq.message.chat.id;
+      const mid = cq.message && cq.message.message_id;
+
+      async function editPanel(text, markup) {
+        await api.answerCallbackQuery({ callback_query_id: cq.id });
+        try {
+          await api.editMessageText({
+            chat_id: chatId,
+            message_id: mid,
+            text: String(text || '').slice(0, 4000),
+            reply_markup: markup,
+            parse_mode: 'Markdown',
+          });
+        } catch (_e1) {
+          try {
+            await api.editMessageText({
+              chat_id: chatId,
+              message_id: mid,
+              text: String(text || '').slice(0, 4000),
+              reply_markup: markup,
+            });
+          } catch (_e2) {
+            await api.sendMessage({
+              chat_id: chatId || userId,
+              text: String(text || '').slice(0, 4000),
+              reply_markup: markup,
+            });
+          }
+        }
+      }
+
+      if (data === 'slp:home') {
+        await editPanel(await buildHomeText(ck), slpMainKeyboard());
+        return;
+      }
+      if (data === 'slp:chstats') {
+        await editPanel(await buildChannelStatsText(ck), slpNavKeyboard());
+        return;
+      }
+      if (data === 'slp:perf') {
+        await editPanel(await buildPerfSummaryText(ck, null), slpPerfKeyboard());
+        return;
+      }
+      if (data === 'slp:perf:today') {
+        await editPanel(await buildPerfSummaryText(ck, 'today'), slpPerfKeyboard());
+        return;
+      }
+      if (data === 'slp:perf:7') {
+        await editPanel(await buildPerfSummaryText(ck, '7'), slpPerfKeyboard());
+        return;
+      }
+      if (data === 'slp:perf:30') {
+        await editPanel(await buildPerfSummaryText(ck, '30'), slpPerfKeyboard());
+        return;
+      }
+      if (data === 'slp:rank') {
+        await editPanel(await buildPerfSummaryText(ck, null), slpPerfKeyboard());
+        return;
+      }
+      if (data === 'slp:admins') {
+        const admins = (await listAdminsByChannel(ck)) || [];
+        await editPanel(await buildAdminsListText(ck), buildAdminsInline(ck, admins));
+        return;
+      }
+      if (data.startsWith('slp:admin:')) {
+        const aid = Number(String(data).slice('slp:admin:'.length));
+        await editPanel(await buildAdminDetailText(ck, aid), slpNavKeyboard([
+          [{ text: 'مدیریت ادمین‌ها', callback_data: 'slp:admins', style: 'primary' }],
+        ]));
+        return;
+      }
+      if (data === 'slp:help') {
+        await editPanel(buildHelpText(), slpNavKeyboard());
+        return;
+      }
+      if (data === 'slp:tools') {
+        await editPanel('ابزارهای کانال\nفقط روی کانال خودتان.', slpToolsKeyboard());
+        return;
+      }
+      if (data === 'slp:pending') {
+        await api.answerCallbackQuery({
+          callback_query_id: cq.id,
+          text: 'از دکمه «پیام‌های در انتظار» زیر صفحه استفاده کنید',
+          show_alert: true,
+        });
+        return;
+      }
+      if (data === 'slp:shifts') {
+        await api.answerCallbackQuery({
+          callback_query_id: cq.id,
+          text: 'از «شیفت من» یا مسیر شیفت کانال استفاده کنید',
+          show_alert: true,
+        });
+        return;
+      }
+      if (data === 'slp:search') {
+        await setState(userId, 'sl_search_msg');
+        await api.answerCallbackQuery({ callback_query_id: cq.id });
+        await api.sendMessage({
+          chat_id: chatId || userId,
+          text: 'عبارت جستجو را بفرستید (فقط کانال شما):',
+          reply_markup: sanitizeMarkup({ keyboard: [[{ text: '◀️ بازگشت' }]], resize_keyboard: true }),
+        });
+        return;
+      }
+      if (data === 'slp:ann') {
+        await setState(userId, 'sl_ann_text');
+        await api.answerCallbackQuery({ callback_query_id: cq.id });
+        await api.sendMessage({
+          chat_id: chatId || userId,
+          text: 'متن اطلاعیه برای ادمین‌های کانال خود را بفرستید:',
+          reply_markup: sanitizeMarkup({ keyboard: [[{ text: '◀️ بازگشت' }]], resize_keyboard: true }),
+        });
+        return;
+      }
+      if (data === 'slp:addadmin') {
+        await setState(userId, 'sl_add_admin');
+        await api.answerCallbackQuery({ callback_query_id: cq.id });
+        await api.sendMessage({
+          chat_id: chatId || userId,
+          text: 'آیدی عددی ادمین جدید را بفرستید:',
+          reply_markup: sanitizeMarkup({ keyboard: [[{ text: '◀️ بازگشت' }]], resize_keyboard: true }),
+        });
+        return;
+      }
+      if (data === 'slp:senduser') {
+        await setState(userId, 'user_send');
+        await api.answerCallbackQuery({ callback_query_id: cq.id });
+        await api.sendMessage({
+          chat_id: chatId || userId,
+          text: RULES_TEXT || 'متن پیام را با پیشوند کانال بفرستید.',
+          reply_markup: sanitizeMarkup({ keyboard: [[{ text: '◀️ بازگشت' }]], resize_keyboard: true }),
+        });
+        return;
+      }
+      if (data === 'slp:tool:call') {
+        await api.answerCallbackQuery({
+          callback_query_id: cq.id,
+          text: 'از دکمه فراخوان در منوی قبلی یا پیام متنی استفاده کنید',
+          show_alert: true,
+        });
+        return;
+      }
+      if (data === 'slp:tool:del') {
+        await setState(userId, 'admin_del_ch');
+        await api.answerCallbackQuery({ callback_query_id: cq.id });
+        await api.sendMessage({
+          chat_id: chatId || userId,
+          text: 'لینک یا شناسه پیام کانال را برای حذف بفرستید:',
+          reply_markup: sanitizeMarkup({ keyboard: [[{ text: '◀️ بازگشت' }]], resize_keyboard: true }),
+        });
+        return;
+      }
+      await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'نامشخص' });
+      return;
+    }
+
     // —— پیام ناشناس callbacks ——
     if (data === 'an:ok') {
       const st = await getState(userId);

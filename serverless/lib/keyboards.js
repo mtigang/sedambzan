@@ -206,13 +206,10 @@ export function dbExportContinueInline(done) {
 export function subLeaderKeyboard() {
   return sanitizeMarkup({
     keyboard: [
+      [{ text: '📋 پنل مدیریت' }],
       [{ text: '📥 پیام‌های در انتظار' }, { text: '⏰ شیفت من' }],
-      [{ text: '👥 ادمین‌های من' }, { text: '➕ افزودن ادمین' }],
-      [{ text: '🆘 درخواست کمک' }, { text: '📝 ارسال پیام به صورت کاربر عادی' }],
-      [{ text: '📊 آمار کانال' }, { text: '👮 آمار ادمین‌ها' }],
-      [{ text: '📋 شیفت‌های کانال' }, { text: '📢 اطلاعیه برای ادمین‌ها' }],
-      [{ text: '🔎 جستجوی پیام' }, { text: '📌 فراخوان کانال' }],
-      [{ text: '🗑 حذف پیام کانال' }],
+      [{ text: '📝 ارسال پیام به صورت کاربر عادی' }],
+      [{ text: '🆘 درخواست کمک' }],
     ],
     resize_keyboard: true,
   });
