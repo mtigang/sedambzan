@@ -10,6 +10,8 @@ export const CHANNEL_USERNAMES = {
   fekrmikardam: 'fekrmi',
   kash: 'kasharal',
   delammikhahad: 'wantraI',
+  emrooz: 'todral',
+  arezu: 'arezral',
 };
 
 export const CHANNEL_IDS = {
@@ -19,6 +21,8 @@ export const CHANNEL_IDS = {
   fekrmikardam: -1003964656653,
   kash: -1004325797413,
   delammikhahad: -1004443890239,
+  emrooz: -1006043559103,
+  arezu: -1005628116383,
 };
 
 export const ADMIN_GROUP_IDS = {
@@ -28,6 +32,8 @@ export const ADMIN_GROUP_IDS = {
   fekrmikardam: null,
   kash: null,
   delammikhahad: null,
+  emrooz: null,
+  arezu: null,
 };
 
 export const DEFAULT_CHANNELS = {
@@ -85,6 +91,24 @@ export const DEFAULT_CHANNELS = {
     workStart: '12:00',
     workEnd: '00:00',
   },
+  emrooz: {
+    key: 'emrooz',
+    title: 'امروز آرال',
+    prefixes: ['امروز'],
+    chatId: CHANNEL_IDS.emrooz,
+    adminGroupId: ADMIN_GROUP_IDS.emrooz,
+    workStart: '12:00',
+    workEnd: '00:00',
+  },
+  arezu: {
+    key: 'arezu',
+    title: 'آرزو میکنم',
+    prefixes: ['آرزو میکنم'],
+    chatId: CHANNEL_IDS.arezu,
+    adminGroupId: ADMIN_GROUP_IDS.arezu,
+    workStart: '12:00',
+    workEnd: '00:00',
+  },
 };
 
 export const CHANNEL_PREFIXES = [
@@ -94,6 +118,8 @@ export const CHANNEL_PREFIXES = [
   { key: 'fekrmikardam', prefix: 'من فکر میکردم' },
   { key: 'kash', prefix: 'کاش' },
   { key: 'delammikhahad', prefix: 'دلم میخواد' },
+  { key: 'emrooz', prefix: 'امروز' },
+  { key: 'arezu', prefix: 'آرزو میکنم' },
 ];
 
 export const WELCOME_TEXT =

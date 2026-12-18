@@ -186,12 +186,31 @@ export function validateAndFix(message) {
   if (text.length > MAX_MSG_LEN) {
     return { ok: false, error: 'متن پیام خیلی طولانی است (حداکثر ۴۰۹۶ کاراکتر).' };
   }
+
+  // نرمال‌سازی املای رایج برای تشخیص کانال‌های جدید
+  let soft = text
+    .replace(/آرزو\s*رو/g, 'آرزو')
+    .replace(/ارزو\s*میکنم/g, 'آرزو میکنم')
+    .replace(/آرزومیکنم/g, 'آرزو میکنم')
+    .replace(/آرزو\s+می‌کنم/g, 'آرزو میکنم')
+    .replace(/آرزو\s+ميکنم/g, 'آرزو میکنم');
+  // اگر پیشوند استاندارد نبود ولی نیت کانال مشخص است، پیشوند را اضافه کن
+  if (!detectChannel(soft)) {
+    const s = soft.trim();
+    if (/^(آرزو|ارزو)\b/.test(s) && !s.startsWith('آرزو میکنم')) {
+      soft = 'آرزو میکنم ' + s.replace(/^(آرزو|ارزو)\s*(رو\s*)?/, '').trim();
+    } else if (/^امروز\b/.test(s)) {
+      // already has امروز — detectChannel should catch
+    }
+  }
+  text = normalizeForPrefix(soft);
+
   const ch = detectChannel(text);
   if (!ch) {
     return {
       ok: false,
       error:
-        '🚫 پیام باید با یکی از این‌ها شروع شود:\n• صدام بزن\n• این کاربر\n• تو زندگی بعدی\n• من فکر میکردم',
+        '🚫 پیام باید با یکی از این‌ها شروع شود:\n• صدام بزن\n• این کاربر\n• تو زندگی بعدی\n• من فکر میکردم\n• کاش\n• دلم میخواد\n• امروز\n• آرزو میکنم',
     };
   }
   if (hasLink(entities, text)) {
@@ -227,12 +246,40 @@ export function validateAndFix(message) {
     }
   }
 
-  // نقطه آخر: دقیقاً یک فاصله قبل از نقطه — فاصله‌های اضافه حذف
-  text = text.replace(/\s*[.]\s*$/, '').replace(/\s+$/, '') + ' .';
+  const pNorm = normalizeForPrefix(ch.prefix);
+  let body = text.slice(pNorm.length).replace(/^\s+/, '').trim();
+  // حذف نقطهٔ انتهایی برای ساخت قالب
+  body = body.replace(/\s*[.]\s*$/, '').replace(/\s+$/, '').trim();
 
-  // متن ذخیره‌شده: پیشوند استاندارد کانال + بقیه متن نرمال‌شده
-  const rest = text.slice(normalizeForPrefix(ch.prefix).length).replace(/^\s+/, ' ');
-  const content = ch.prefix + (rest.startsWith(' ') || rest.startsWith('.') ? rest : ' ' + rest);
+  let content;
+  if (ch.key === 'arezu') {
+    // قالب: آرزو میکنم {متن} .
+    body = body
+      .replace(/^رو\s+/, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    // اگر کاربر کل قالب را نوشته: آرزو میکنم X .
+    content = 'آرزو میکنم ' + body + ' .';
+  } else if (ch.key === 'emrooz') {
+    // قالب: امروز {متن} کاملا {متن}
+    // اگر قبلاً «کاملا» داخل متن باشد، بخش کاربر را استخراج کن
+    let userPart = body;
+    const m = body.match(/^(.+?)\s+کاملا\s+(.+)$/);
+    if (m) {
+      // ترجیح بخش اول به‌عنوان متن کاربر
+      userPart = m[1].trim();
+      if (!userPart && m[2]) userPart = m[2].trim();
+    } else {
+      userPart = body.replace(/\s*کاملا\s*/g, ' ').replace(/\s+/g, ' ').trim();
+    }
+    userPart = userPart.replace(/\s*[.]\s*$/, '').trim();
+    content = 'امروز ' + userPart + ' کاملا ' + userPart;
+  } else {
+    // قالب عمومی قبلی: پیشوند + بدنه + « .»
+    text = text.replace(/\s*[.]\s*$/, '').replace(/\s+$/, '') + ' .';
+    const rest = text.slice(pNorm.length).replace(/^\s+/, ' ');
+    content = ch.prefix + (rest.startsWith(' ') || rest.startsWith('.') ? rest : ' ' + rest);
+  }
 
   const wasBold = isFullyBold(raw, entities);
   return {
