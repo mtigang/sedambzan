@@ -461,11 +461,13 @@ export default async function (cq) {
         return;
       }
       if (data === 'slp:addadmin') {
-        await setState(userId, 'sl_add_admin');
+        // کانال ساب‌لیدر باید در state باشد؛ بدون آن افزودن ادمین fail می‌شود
+        await setState(userId, 'sl_add_admin', { channelKey: ck });
         await api.answerCallbackQuery({ callback_query_id: cq.id });
+        const title = (DEFAULT_CHANNELS[ck] && DEFAULT_CHANNELS[ck].title) || ck;
         await api.sendMessage({
           chat_id: chatId || userId,
-          text: 'آیدی عددی ادمین جدید را بفرستید:',
+          text: 'آیدی عددی یا @username ادمین جدید برای «' + title + '» را بفرستید:',
           reply_markup: sanitizeMarkup({ keyboard: [[{ text: '◀️ بازگشت' }]], resize_keyboard: true }),
         });
         return;

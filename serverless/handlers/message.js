@@ -2989,7 +2989,12 @@ let note =
     }
 
     if (role === 'subleader' && state?.kind === 'sl_add_admin' && text) {
-      const chKey = normalizeChannelKey(state.channelKey) || state.channelKey;
+      let chKey = normalizeChannelKey(state.channelKey) || state.channelKey;
+      if (!chKey) {
+        try {
+          chKey = (await getSubLeaderChannel(userId)) || (await getActiveSubLeaderChannel(userId));
+        } catch (_e) {}
+      }
       let id = null;
       try { id = await resolveUserId(text); } catch (_e) {}
       if (!id) {
@@ -2999,7 +3004,9 @@ let note =
       if (!id || !chKey) {
         await api.sendMessage({
           chat_id: chatId,
-          text: 'آیدی نامعتبر یا کانال مشخص نیست.',
+          text: !chKey
+            ? 'کانال ساب‌لیدر مشخص نیست. دوباره از پنل «افزودن ادمین» را بزنید.'
+            : 'آیدی نامعتبر است. آیدی عددی یا @username بفرستید.',
           reply_markup: await roleKb(userId),
         });
         return;
