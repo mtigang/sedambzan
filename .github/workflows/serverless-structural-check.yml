@@ -1,6 +1,8 @@
 name: Serverless structural checks
 
 on:
+  push:
+    branches: [fix/admin-panel-reply-keyboard]
   pull_request:
     branches: [main]
     paths:
