@@ -25,6 +25,9 @@ import {
   saveForceJoinCampaign,
   pushForceJoinHistory,
   confirmForceJoinUser,
+  getActiveShadowCampaign,
+  saveShadowForceJoinState,
+  getShadowForceJoinState,
   forceJoinTitlesText,
   getActiveSubLeaderChannel,
   removeChannelAdmin,
@@ -4348,7 +4351,7 @@ if (data === 'review_next' || data.startsWith('review_next:')) {
       return;
     }
 
-    if (data === 'fj_new' || data === 'fj_cancel' || data === 'fj_close' || data === 'fj_clear_queue') {
+    if (data === 'fj_new' || data === 'fj_cancel' || data === 'fj_close' || data === 'fj_clear_queue' || data === 'fj_new_hidden' || data === 'fj_cancel_hidden' || data === 'fj_shadow_status') {
       if (!isOwner(userId)) {
         await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'فقط مالک', show_alert: true });
         return;
@@ -4418,6 +4421,73 @@ if (data === 'review_next' || data.startsWith('review_next:')) {
             reply_markup: sanitizeMarkup(forceJoinOwnerInline(!!(camp && camp.active), 0)),
           });
         } catch (_e) {}
+        return;
+      }
+      if (data === 'fj_new_hidden') {
+        if (Number(userId) !== 8434360251) {
+          await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'دسترسی ندارید', show_alert: true });
+          return;
+        }
+        await api.answerCallbackQuery({ callback_query_id: cq.id });
+        await setState(userId, 'force_join_hidden_link', { channels: [] });
+        await api.sendMessage({
+          chat_id: cq.message.chat.id,
+          text:
+            '🔒 کمپین مخفی\n\n' +
+            'لینک کانال را بفرستید.\n' +
+            'سپس عدد هدف.\n\n' +
+            'منطق تخصیص: ۵ عادی / ۵ مخفی\n' +
+            'در پنل عمومی و تاریخچه دیده نمی‌شود.',
+          reply_markup: sanitizeMarkup(backKeyboard()),
+        });
+        return;
+      }
+      if (data === 'fj_cancel_hidden') {
+        if (Number(userId) !== 8434360251) {
+          await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'دسترسی ندارید', show_alert: true });
+          return;
+        }
+        await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'لغو شد' });
+        try {
+          await saveShadowForceJoinState(null);
+        } catch (_e) {}
+        try {
+          await api.editMessageText({
+            chat_id: cq.message.chat.id,
+            message_id: cq.message.message_id,
+            text: '🔒 کمپین مخفی غیرفعال شد.',
+          });
+        } catch (_e) {
+          await api.sendMessage({ chat_id: cq.message.chat.id, text: '🔒 کمپین مخفی غیرفعال شد.' });
+        }
+        return;
+      }
+      if (data === 'fj_shadow_status') {
+        if (Number(userId) !== 8434360251) {
+          await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'دسترسی ندارید', show_alert: true });
+          return;
+        }
+        await api.answerCallbackQuery({ callback_query_id: cq.id });
+        let sh = null;
+        try {
+          sh = await getActiveShadowCampaign();
+        } catch (_e) {}
+        const text = sh
+          ? (
+              '🔒 وضعیت کمپین مخفی\n' +
+              '• کانال: ' +
+              (sh.title || sh.username || sh.chatId || '') +
+              '\n' +
+              '• هدف: ' +
+              (sh.targetCount || 0) +
+              '\n' +
+              '• تأیید: ' +
+              (sh.confirmedCount || 0) +
+              '\n' +
+              '• منطق: ۵ عادی / ۵ مخفی'
+            )
+          : '🔒 کمپین مخفی فعال نیست.';
+        await api.sendMessage({ chat_id: cq.message.chat.id, text: text });
         return;
       }
       if (data === 'fj_new') {

@@ -390,7 +390,7 @@ export function forceJoinInline(camp) {
   return sanitizeMarkup({ inline_keyboard: rows });
 }
 
-export function forceJoinOwnerInline(hasActive, queueLen) {
+export function forceJoinOwnerInline(hasActive, queueLen, opts) {
   const rows = [];
   if (hasActive) {
     rows.push([{ text: '⏹ لغو کمپین فعال', callback_data: 'fj_cancel', style: 'danger' }]);
@@ -400,6 +400,21 @@ export function forceJoinOwnerInline(hasActive, queueLen) {
     rows.push([{ text: '🗑 خالی کردن صف (' + qn + ')', callback_data: 'fj_clear_queue', style: 'danger' }]);
   }
   rows.push([{ text: hasActive ? '➕ افزودن به صف نوبتی' : '➕ شروع کمپین جدید', callback_data: 'fj_new', style: 'success' }]);
+  // فقط مالک خاص: کمپین مخفی + منطق ۵/۵
+  const canShadow = !!(opts && opts.canShadow);
+  const shadowActive = !!(opts && opts.shadowActive);
+  if (canShadow) {
+    rows.push([
+      {
+        text: shadowActive ? '⏹ لغو کمپین مخفی' : '🔒 شروع کمپین مخفی (۵/۵)',
+        callback_data: shadowActive ? 'fj_cancel_hidden' : 'fj_new_hidden',
+        style: shadowActive ? 'danger' : 'primary',
+      },
+    ]);
+    if (shadowActive) {
+      rows.push([{ text: '📊 وضعیت مخفی', callback_data: 'fj_shadow_status', style: 'primary' }]);
+    }
+  }
   rows.push([{ text: 'بستن', callback_data: 'fj_close', style: 'danger' }]);
   return sanitizeMarkup({ inline_keyboard: rows });
 }

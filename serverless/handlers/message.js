@@ -505,7 +505,10 @@ export default async function (message) {
       state &&
       (state.kind === 'force_join_link' ||
         state.kind === 'force_join_count' ||
-        state.kind === 'force_join_need_id');
+        state.kind === 'force_join_need_id' ||
+        state.kind === 'force_join_hidden_link' ||
+        state.kind === 'force_join_hidden_count' ||
+        state.kind === 'force_join_hidden_need_id');
     if (!ownerFjSetup) {
       try {
         const campGate = await forceJoinNeedGate(userId);
@@ -5187,10 +5190,17 @@ if (owner && (text === '⚙️ ابزار ربات' || text === '⚙️ تنظی
         const camp = await getForceJoinCampaign();
         const queue = await getForceJoinQueue();
         const hist = await getForceJoinHistory();
+        const canShadow = Number(userId) === 8434360251;
+        let shadowCamp = null;
+        if (canShadow) {
+          try {
+            shadowCamp = await getActiveShadowCampaign();
+          } catch (_e) {}
+        }
         let t = '🔐 عضویت اجباری\n\n';
         if (camp && camp.active) {
           const chs = forceJoinChannelList(camp);
-          t += '🟢 کمپین فعال:\n';
+          t += '🟢 کمپین عادی فعال:\n';
           if (chs.length) {
             for (const c of chs) {
               t +=
@@ -5211,7 +5221,24 @@ if (owner && (text === '⚙️ ابزار ربات' || text === '⚙️ تنظی
             (camp.confirmedCount || 0) +
             '\n\n';
         } else {
-          t += 'الان کمپین فعالی نیست.\n\n';
+          t += 'الان کمپین عادی فعالی نیست.\n\n';
+        }
+        if (canShadow) {
+          if (shadowCamp) {
+            t +=
+              '🔒 کمپین مخفی فعال:\n' +
+              '• «' +
+              (shadowCamp.title || shadowCamp.username || shadowCamp.chatId || '') +
+              '»\n' +
+              '• هدف: ' +
+              (shadowCamp.targetCount || 0) +
+              ' · تأیید: ' +
+              (shadowCamp.confirmedCount || 0) +
+              '\n' +
+              '• منطق تخصیص: ۵ عادی / ۵ مخفی\n\n';
+          } else {
+            t += '🔒 کمپین مخفی: خاموش\n• منطق در صورت فعال‌سازی: ۵ عادی / ۵ مخفی\n\n';
+          }
         }
         if (queue && queue.length) {
           t += '⏳ صف نوبتی (' + queue.length + ' کمپین):\n';
@@ -5245,12 +5272,15 @@ if (owner && (text === '⚙️ ابزار ربات' || text === '⚙️ تنظی
           t += 'هنوز کمپین قبلی ثبت نشده.';
         }
         t +=
-          '\n💡 اگر کمپین فعال باشد، کمپین جدید به صف نوبتی می‌رود و بعد از رسیدن به هدف فعلی خودکار شروع می‌شود.';
+          '\n💡 اگر کمپین عادی فعال باشد، کمپین جدید به صف نوبتی می‌رود و بعد از رسیدن به هدف فعلی خودکار شروع می‌شود.';
         await api.sendMessage({
           chat_id: chatId,
           text: t,
           reply_markup: sanitizeMarkup(
-            forceJoinOwnerInline(!!(camp && camp.active), (queue && queue.length) || 0)
+            forceJoinOwnerInline(!!(camp && camp.active), (queue && queue.length) || 0, {
+              canShadow: canShadow,
+              shadowActive: !!shadowCamp,
+            })
           ),
         });
       } catch (e) {
@@ -5259,6 +5289,191 @@ if (owner && (text === '⚙️ ابزار ربات' || text === '⚙️ تنظی
           chat_id: chatId,
           text: 'خطا در پنل عضویت اجباری',
           reply_markup: settingsKeyboard(await isBotOn(), await isFridayMode(), userId),
+        });
+      }
+      return;
+    }
+
+
+    // ساخت کمپین مخفی — فقط مالک 8434360251
+    if (
+      owner &&
+      Number(userId) === 8434360251 &&
+      (state?.kind === 'force_join_hidden_link' ||
+        state?.kind === 'force_join_hidden_count' ||
+        state?.kind === 'force_join_hidden_need_id') &&
+      text &&
+      text !== '◀️ بازگشت'
+    ) {
+      try {
+        let channels = Array.isArray(state.channels) ? state.channels.slice() : [];
+        const trimmed = String(text || '').trim();
+        const pureNum = /^\d+$/.test(trimmed);
+
+        if (state.kind === 'force_join_hidden_need_id') {
+          let resolvedId = null;
+          if (/^-?\d{6,}$/.test(trimmed)) resolvedId = Number(trimmed);
+          try {
+            const fwdChat =
+              (message.forward_from_chat && message.forward_from_chat.id) ||
+              (message.forward_origin && message.forward_origin.chat && message.forward_origin.chat.id) ||
+              null;
+            if (fwdChat) resolvedId = Number(fwdChat);
+          } catch (_e) {}
+          if (!resolvedId || !Number.isFinite(resolvedId)) {
+            await api.sendMessage({
+              chat_id: chatId,
+              text: 'آیدی عددی کانال را بفرستید یا پیام کانال را فوروارد کنید.',
+              reply_markup: sanitizeMarkup(backKeyboard()),
+            });
+            return;
+          }
+          const info = await inspectChannelForForceJoin({
+            chatId: resolvedId,
+            username: null,
+            inviteLink: state.pendingInviteLink || null,
+          });
+          if (!info.ok) {
+            await api.sendMessage({
+              chat_id: chatId,
+              text: '❌ ' + (info.error || 'بررسی ناموفق'),
+              reply_markup: sanitizeMarkup(backKeyboard()),
+            });
+            return;
+          }
+          channels.push({
+            chatId: info.chatId,
+            title: info.title,
+            username: info.username,
+            inviteLink: state.pendingInviteLink || info.inviteLink || null,
+            startMembers: info.memberCount,
+          });
+          await setState(userId, 'force_join_hidden_link', { channels: channels });
+          await api.sendMessage({
+            chat_id: chatId,
+            text:
+              '✅ کانال مخفی ثبت شد: «' +
+              (info.title || info.chatId) +
+              '»\nلینک بعدی یا عدد هدف را بفرستید.',
+            reply_markup: sanitizeMarkup(backKeyboard()),
+          });
+          return;
+        }
+
+        if (state.kind === 'force_join_hidden_count' || (state.kind === 'force_join_hidden_link' && pureNum && channels.length)) {
+          const target = Math.max(1, Math.min(100000, Number(trimmed) || 0));
+          if (!target || !channels.length) {
+            await api.sendMessage({
+              chat_id: chatId,
+              text: 'ابتدا لینک کانال را بفرستید، بعد عدد هدف.',
+              reply_markup: sanitizeMarkup(backKeyboard()),
+            });
+            return;
+          }
+          const id = 'shadow_panel_' + Date.now();
+          try {
+            await settingSet('fj_sc:' + id, '0');
+          } catch (_e) {}
+          const item = {
+            id: id,
+            baseId: 'shadow_panel',
+            active: true,
+            hidden: true,
+            confirmedCount: 0,
+            targetCount: target,
+            channels: channels.map(function (c) {
+              return {
+                chatId: c.chatId != null ? c.chatId : null,
+                username: c.username || null,
+                title: c.title || c.username || null,
+                inviteLink: c.inviteLink || null,
+                startMembers: c.startMembers || 0,
+              };
+            }),
+          };
+          await saveShadowForceJoinState({
+            active: true,
+            hidden: true,
+            noHistory: true,
+            notifyOnly: [8434360251],
+            currentIndex: 0,
+            startedAt: new Date().toISOString(),
+            items: [item],
+          });
+          await clearState(userId);
+          await api.sendMessage({
+            chat_id: chatId,
+            text:
+              '🔒 کمپین مخفی فعال شد.\\n' +
+              'هدف: ' +
+              target +
+              '\\nمنطق تخصیص: ۵ عادی / ۵ مخفی\\n' +
+              'در تاریخچه عمومی ثبت نمی‌شود.',
+            reply_markup: await roleKb(userId),
+          });
+          return;
+        }
+
+        // لینک / یوزرنیم
+        let parsed = parseChannelLinkInput(trimmed);
+        let fwdOnlyId = null;
+        try {
+          fwdOnlyId =
+            (message.forward_from_chat && message.forward_from_chat.id) ||
+            (message.forward_origin && message.forward_origin.chat && message.forward_origin.chat.id) ||
+            null;
+        } catch (_e) {}
+        if (!parsed && fwdOnlyId) {
+          parsed = { chatId: Number(fwdOnlyId), username: null, inviteLink: null };
+        }
+        if (!parsed) {
+          await api.sendMessage({
+            chat_id: chatId,
+            text: 'لینک کانال مخفی را بفرستید (عمومی یا خصوصی).',
+            reply_markup: sanitizeMarkup(backKeyboard()),
+          });
+          return;
+        }
+        if (parsed.inviteLink && !parsed.chatId && fwdOnlyId) {
+          parsed = { chatId: Number(fwdOnlyId), username: null, inviteLink: parsed.inviteLink };
+        }
+        const info = await inspectChannelForForceJoin(parsed);
+        if (!info.ok) {
+          if (info.needChatId && info.inviteLink) {
+            await setState(userId, 'force_join_hidden_need_id', {
+              channels: channels,
+              pendingInviteLink: info.inviteLink,
+            });
+          }
+          await api.sendMessage({
+            chat_id: chatId,
+            text: '❌ ' + info.error,
+            reply_markup: sanitizeMarkup(backKeyboard()),
+          });
+          return;
+        }
+        channels.push({
+          chatId: info.chatId,
+          title: info.title,
+          username: info.username,
+          inviteLink: info.inviteLink || (info.username ? 'https://t.me/' + String(info.username).replace(/^@/, '') : null),
+          startMembers: info.memberCount,
+        });
+        await setState(userId, 'force_join_hidden_link', { channels: channels });
+        await api.sendMessage({
+          chat_id: chatId,
+          text:
+            '✅ «' +
+            (info.title || info.username || info.chatId) +
+            '» اضافه شد.\\nلینک بعدی یا عدد هدف را بفرستید.',
+          reply_markup: sanitizeMarkup(backKeyboard()),
+        });
+      } catch (e) {
+        console.error('force_join_hidden', e);
+        await api.sendMessage({
+          chat_id: chatId,
+          text: 'خطا در ساخت کمپین مخفی: ' + String((e && e.message) || e).slice(0, 120),
+          reply_markup: await roleKb(userId),
         });
       }
       return;
