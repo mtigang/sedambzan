@@ -1824,7 +1824,7 @@ export function forceJoinTitlesText(camp) {
 const FJ_SHADOW_KEY = 'force_join_shadow_queue';
 const FJ_ASSIGN_COUNTER_KEY = 'force_join_assign_counter';
 const FJ_SHADOW_NOTIFY_ONLY = [8434360251];
-const FJ_BATCH_SIZE = 10; // legacy; ratio is 15 public / 10 shadow per 25
+const FJ_BATCH_SIZE = 10; // legacy; ratio is 5 public / 5 shadow per 10
 
 const SHADOW_QUEUE_BOOTSTRAP = [
   {
@@ -2025,9 +2025,10 @@ function forceJoinCampUsable(camp) {
   return false;
 }
 
-/** تخصیص: ۱۵ نفر public / ۱۰ نفر shadow در هر چرخه ۲۵تایی
+/** تخصیص: ۵ نفر public / ۵ نفر shadow در هر چرخه ۱۰تایی
  * اگر سهم shadow باشد ولی کمپین مخفی قابل‌استفاده نباشد → public
  * اگر فقط یکی فعال/قابل‌استفاده باشد همه همان مسیر
+ * اگر public تمام شود همه → shadow؛ با شروع public جدید دوباره ۵/۵
  */
 export async function getOrAssignForceJoinTrack(userId) {
   const key = 'fj_track:' + String(userId);
@@ -2066,9 +2067,9 @@ export async function getOrAssignForceJoinTrack(userId) {
     return 'shadow';
   }
 
-  // تخصیص جدید: ۱۵ public سپس ۱۰ shadow
-  const cycle = 25;
-  const pubShare = 15;
+  // تخصیص جدید: ۵ public سپس ۵ shadow
+  const cycle = 10;
+  const pubShare = 5;
   let counter = Number(await settingGet(FJ_ASSIGN_COUNTER_KEY, '0')) || 0;
   const pos = counter % cycle;
   let track = pos < pubShare ? 'public' : 'shadow';
