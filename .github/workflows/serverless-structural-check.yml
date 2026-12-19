@@ -1,0 +1,36 @@
+name: Serverless structural checks
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "serverless/**"
+      - "tests/**"
+      - ".github/workflows/serverless-structural-check.yml"
+
+jobs:
+  structural:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check JavaScript syntax
+        working-directory: serverless
+        run: |
+          node --input-type=module --check < handlers/message.js
+          node --input-type=module --check < handlers/callback_query.js
+          node --input-type=module --check < lib/keyboards.js
+      - name: Verify panel and deploy wiring
+        working-directory: serverless
+        run: node tests/panel_routes.test.mjs
+      - name: Run existing pure regression tests
+        working-directory: serverless
+        run: |
+          node tests/queue_invariants.test.mjs
+          node tests/concurrency_publish.test.mjs
+          node tests/concurrent_shift.test.mjs
+          node scripts/test_batch_logic.mjs
