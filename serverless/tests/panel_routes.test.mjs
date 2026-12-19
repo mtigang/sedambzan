@@ -69,6 +69,16 @@ assert.ok(!searchActions.includes('smsg_no:'));
 // Status-only review buttons must acknowledge taps instead of leaving Telegram's spinner active.
 assert.ok(callbackHandler.includes("data === 'review_done' || data === 'review_taken'"));
 
+// Owners may use their own shift/performance routes, but not the admin-only help action.
+const ownerKeyboard = exportedFunctionBody(keyboards, 'ownerKeyboard');
+assert.ok(ownerKeyboard.includes("text: '📊 عملکرد من'"));
+assert.ok(ownerKeyboard.includes("text: '⏰ شیفت من'"));
+const helpStart = callbackHandler.indexOf("if (data === 'ap:help')");
+const helpEnd = callbackHandler.indexOf("if (data === 'ap:bug')", helpStart);
+const helpRoute = callbackHandler.slice(helpStart, helpEnd);
+assert.ok(helpRoute.includes("if (role !== 'admin')"));
+assert.ok(helpRoute.includes('درخواست کمک مخصوص ادمین‌های کانال است'));
+
 // The deploy command must run the script that copies canonical sources into the runtime mirror.
 assert.equal(packageJson.scripts.deploy, 'bash scripts/safe-deploy.sh');
 assert.ok(safeDeploy.includes('cp -f lib/*.js tgcloud/lib/'));
