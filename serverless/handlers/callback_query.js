@@ -323,6 +323,21 @@ export default async function (cq) {
     const data = cq.data || '';
     const userId = cq.from?.id;
     if (!userId) return;
+
+    // Status-only review buttons: acknowledge the tap and remove the inert keyboard.
+    if (data === 'review_done' || data === 'review_taken') {
+      await api.answerCallbackQuery({ callback_query_id: cq.id });
+      try {
+        if (cq.message && cq.message.chat && cq.message.message_id) {
+          await api.editMessageReplyMarkup({
+            chat_id: cq.message.chat.id,
+            message_id: cq.message.message_id,
+            reply_markup: { inline_keyboard: [] },
+          });
+        }
+      } catch (_e) {}
+      return;
+    }
     try { await loadWorkHoursFromSettings(); } catch (_e) {}
 
     // H1: کاربر بن‌شده هیچ callbackای را اجرا نکند
@@ -524,12 +539,12 @@ export default async function (cq) {
       }
       if (data === 'ap:shift') {
         await api.answerCallbackQuery({ callback_query_id: cq.id });
-        await api.sendMessage({ chat_id: chatId || userId, text: 'از دکمه «⏰ شیفت من» در کیبورد پایین استفاده کنید.' });
+        await api.sendMessage({ chat_id: chatId || userId, text: 'از دکمه «⏰ شیفت من» در کیبورد پایین استفاده کنید.', reply_markup: role === 'admin' ? adminKeyboard() : ownerKeyboard(userId) });
         return;
       }
       if (data === 'ap:perf') {
         await api.answerCallbackQuery({ callback_query_id: cq.id });
-        await api.sendMessage({ chat_id: chatId || userId, text: 'از دکمه «📊 عملکرد من» در کیبورد پایین استفاده کنید.' });
+        await api.sendMessage({ chat_id: chatId || userId, text: 'از دکمه «📊 عملکرد من» در کیبورد پایین استفاده کنید.', reply_markup: role === 'admin' ? adminKeyboard() : ownerKeyboard(userId) });
         return;
       }
       if (data === 'ap:call') {
@@ -565,7 +580,7 @@ export default async function (cq) {
       }
       if (data === 'ap:help') {
         await api.answerCallbackQuery({ callback_query_id: cq.id });
-        await api.sendMessage({ chat_id: chatId || userId, text: 'از دکمه «🆘 درخواست کمک» استفاده کنید یا همان مسیر را از کیبورد بزنید.' });
+        await api.sendMessage({ chat_id: chatId || userId, text: 'از دکمه «🆘 درخواست کمک» استفاده کنید یا همان مسیر را از کیبورد بزنید.', reply_markup: role === 'admin' ? adminKeyboard() : ownerKeyboard(userId) });
         return;
       }
       if (data === 'ap:bug') {
