@@ -524,12 +524,12 @@ export default async function (cq) {
       }
       if (data === 'ap:shift') {
         await api.answerCallbackQuery({ callback_query_id: cq.id });
-        await api.sendMessage({ chat_id: chatId || userId, text: 'از دکمه «⏰ شیفت من» در کیبورد پایین استفاده کنید.' });
+        await api.sendMessage({ chat_id: chatId || userId, text: 'از دکمه «⏰ شیفت من» در کیبورد پایین استفاده کنید.', reply_markup: role === 'admin' ? adminKeyboard() : ownerKeyboard(userId) });
         return;
       }
       if (data === 'ap:perf') {
         await api.answerCallbackQuery({ callback_query_id: cq.id });
-        await api.sendMessage({ chat_id: chatId || userId, text: 'از دکمه «📊 عملکرد من» در کیبورد پایین استفاده کنید.' });
+        await api.sendMessage({ chat_id: chatId || userId, text: 'از دکمه «📊 عملکرد من» در کیبورد پایین استفاده کنید.', reply_markup: role === 'admin' ? adminKeyboard() : ownerKeyboard(userId) });
         return;
       }
       if (data === 'ap:call') {
@@ -565,7 +565,7 @@ export default async function (cq) {
       }
       if (data === 'ap:help') {
         await api.answerCallbackQuery({ callback_query_id: cq.id });
-        await api.sendMessage({ chat_id: chatId || userId, text: 'از دکمه «🆘 درخواست کمک» استفاده کنید یا همان مسیر را از کیبورد بزنید.' });
+        await api.sendMessage({ chat_id: chatId || userId, text: 'از دکمه «🆘 درخواست کمک» استفاده کنید یا همان مسیر را از کیبورد بزنید.', reply_markup: role === 'admin' ? adminKeyboard() : ownerKeyboard(userId) });
         return;
       }
       if (data === 'ap:bug') {
