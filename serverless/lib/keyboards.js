@@ -1171,11 +1171,11 @@ export function msgSearchActionsInline(msgId, status, channelKey, channelMsgId) 
     ]);
   } else if (st === 'rejected') {
     rows.push([
-      { text: '✅ تأیید مجدد', callback_data: 'smsg_ok:' + msgId, style: 'success' },
+      { text: '✅ تأیید مجدد', callback_data: 'search_approve:' + msgId, style: 'success' },
     ]);
   } else if (st === 'approved') {
     rows.push([
-      { text: '❌ رد', callback_data: 'smsg_no:' + msgId, style: 'danger' },
+      { text: '❌ رد', callback_data: 'reject_direct:' + msgId, style: 'danger' },
     ]);
   }
   let delData = 'smsg_del:' + msgId;
