@@ -168,7 +168,7 @@ export async function buildPerfSummaryText(channelKey, mode) {
     return a.reviewed;
   }
   const label =
-    mode === 'today' ? 'امروز' : mode === '7' ? '۷ روز' : mode === '30' ? '۳۰ روز' : 'کل نمونه';
+    mode === 'today' ? 'امروز' : mode === '7' ? '۷ روز' : mode === '30' ? '۳۰ روز' : mode === 'rank' ? 'رتبه‌بندی کل نمونه' : 'کل نمونه';
 
   const sorted = admins.slice().sort(function (x, y) {
     return field(y) - field(x);

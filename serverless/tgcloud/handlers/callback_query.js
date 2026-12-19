@@ -401,7 +401,7 @@ export default async function (cq) {
         return;
       }
       if (data === 'slp:rank') {
-        await editPanel(await buildPerfSummaryText(ck, null), slpPerfKeyboard());
+        await editPanel(await buildPerfSummaryText(ck, 'rank'), slpPerfKeyboard());
         return;
       }
       if (data === 'slp:admins') {
@@ -425,19 +425,105 @@ export default async function (cq) {
         return;
       }
       if (data === 'slp:pending') {
-        await api.answerCallbackQuery({
-          callback_query_id: cq.id,
-          text: 'از دکمه «پیام‌های در انتظار» زیر صفحه استفاده کنید',
-          show_alert: true,
-        });
+        await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'در حال آماده‌سازی صف…' });
+        try {
+          const res = await createReviewBatch(userId);
+          if (res.status === 'no_shift') {
+            await api.sendMessage({
+              chat_id: chatId || userId,
+              text:
+                '⏰ الان داخل بازهٔ شیفت ثبت‌شده نیستید.\n' +
+                'وقتی ساعت شیفت‌تان شروع شد دوباره از پنل «پیام‌های در انتظار» را بزنید.',
+            });
+            return;
+          }
+          if (res.status === 'busy' || res.status === 'held') {
+            await api.sendMessage({
+              chat_id: chatId || userId,
+              text:
+                '⏳ بخشی از صف فعلاً توسط ادمین دیگر در حال بررسی است.\n' +
+                'چند دقیقه بعد دوباره تلاش کنید.',
+            });
+            return;
+          }
+          if (res.status === 'empty') {
+            await api.sendMessage({
+              chat_id: chatId || userId,
+              text: '📭 پیام در انتظاری برای کانال/شیفت فعال شما وجود ندارد.',
+            });
+            return;
+          }
+          if (res.status === 'incomplete') {
+            try {
+              const sendRes = await sendReviewBatch(chatId || userId, res.batch, res.messages, {
+                adminId: userId,
+                resumed: true,
+              });
+              if (sendRes && sendRes.sent) return;
+              await clearReviewBatch(userId);
+            } catch (eInc) {
+              console.error('slp pending incomplete', eInc);
+            }
+            const res2 = await createReviewBatch(userId);
+            if (res2.status === 'ok' || res2.status === 'ready') {
+              await sendReviewBatch(chatId || userId, res2.batch, res2.messages, {
+                adminId: userId,
+                resumed: false,
+              });
+            } else {
+              await api.sendMessage({
+                chat_id: chatId || userId,
+                text: 'صف آماده نشد. کمی بعد دوباره تلاش کنید.',
+              });
+            }
+            return;
+          }
+          if (res.status === 'ok' || res.status === 'ready' || res.batch) {
+            await sendReviewBatch(chatId || userId, res.batch, res.messages, {
+              adminId: userId,
+              resumed: false,
+            });
+            return;
+          }
+          await api.sendMessage({
+            chat_id: chatId || userId,
+            text: 'وضعیت صف: ' + String(res.status || 'نامشخص'),
+          });
+        } catch (e) {
+          console.error('slp:pending', e);
+          await api.sendMessage({
+            chat_id: chatId || userId,
+            text: 'خطا در دریافت صف: ' + String((e && e.message) || e).slice(0, 150),
+          });
+        }
         return;
       }
       if (data === 'slp:shifts') {
-        await api.answerCallbackQuery({
-          callback_query_id: cq.id,
-          text: 'از «شیفت من» یا مسیر شیفت کانال استفاده کنید',
-          show_alert: true,
-        });
+        await api.answerCallbackQuery({ callback_query_id: cq.id });
+        try {
+          try {
+            await cancelInvalidShifts();
+          } catch (_e) {}
+          const now = tehranNow();
+          const dateStr = now.date;
+          const report = await buildOwnerChannelDayReport(ck, dateStr);
+          const body = await formatOwnerChannelDayReport(report);
+          const parts = Array.isArray(body) ? body : [body];
+          const markup = subLeaderShiftDayNavInline(ck, dateStr, false);
+          for (let pi = 0; pi < parts.length; pi++) {
+            await api.sendMessage({
+              chat_id: chatId || userId,
+              text: String(parts[pi] || '').slice(0, 4000),
+              reply_markup: pi === parts.length - 1 ? sanitizeMarkup(markup) : undefined,
+            });
+          }
+        } catch (e) {
+          console.error('slp:shifts', e);
+          await api.sendMessage({
+            chat_id: chatId || userId,
+            text: 'خطا در گزارش شیفت‌ها: ' + String((e && (e.description || e.message)) || e).slice(0, 180),
+          });
+        }
         return;
       }
       if (data === 'slp:search') {
@@ -485,11 +571,53 @@ export default async function (cq) {
         return;
       }
       if (data === 'slp:tool:call') {
-        await api.answerCallbackQuery({
-          callback_query_id: cq.id,
-          text: 'از دکمه فراخوان در منوی قبلی یا پیام متنی استفاده کنید',
-          show_alert: true,
-        });
+        // فراخوان مستقیم روی کانال اختصاصی ساب‌لیدر
+        await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'ارسال فراخوان…' });
+        const conf = DEFAULT_CHANNELS[ck];
+        if (!conf || !conf.chatId) {
+          await api.sendMessage({ chat_id: chatId || userId, text: 'کانال نامعتبر است.' });
+          return;
+        }
+        const prefixName =
+          (conf.prefixes && conf.prefixes[0]) || conf.title || ck;
+        const html =
+          '<b>با رعایت قوانین تکست بدین</b>\n' +
+          '@arail_bot\n\n' +
+          '<blockquote>1. پیامتون با ' +
+          prefixName +
+          ' شروع بشه</blockquote>\n' +
+          '<blockquote>2. پیام خودتون رو برجسته کنید</blockquote>\n' +
+          '<blockquote>3. با یک فاصله از متن نقطه بذارید.</blockquote>\n' +
+          '<blockquote>4. محتوای پیامتون فحش و هیت و تکراری نباشه !</blockquote>';
+        try {
+          const sent = await api.sendMessage({
+            chat_id: conf.chatId,
+            text: html,
+            parse_mode: 'HTML',
+          });
+          let pinned = false;
+          try {
+            await api.pinChatMessage({
+              chat_id: conf.chatId,
+              message_id: sent.message_id || sent.messageId,
+              disable_notification: true,
+            });
+            pinned = true;
+          } catch (_pin) {}
+          await api.sendMessage({
+            chat_id: chatId || userId,
+            text:
+              '✅ فراخوان در «' +
+              (conf.title || ck) +
+              '» ارسال شد.' +
+              (pinned ? '\n📌 سنجاق شد.' : '\n⚠️ سنجاق ممکن نبود.'),
+          });
+        } catch (e) {
+          await api.sendMessage({
+            chat_id: chatId || userId,
+            text: '❌ ارسال فراخوان ناموفق: ' + String((e && (e.description || e.message)) || e).slice(0, 160),
+          });
+        }
         return;
       }
       if (data === 'slp:tool:del') {
@@ -1871,13 +1999,20 @@ if (data === 'user_goto:send') {
         await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'نامعتبر', show_alert: true });
         return;
       }
-      // فقط اگر همین الان شیفت فعال دارد (مالک آزاد)
+      // مالک آزاد؛ ادمین با شیفت فعال؛ ساب‌لیدر همان کانال
       if (!isOwner(userId)) {
         const keys = await activeShiftChannelKeys(userId);
-        if (!keys.includes(channelKey)) {
+        let allowed = keys && keys.includes(channelKey);
+        if (!allowed) {
+          try {
+            const slCh = await getSubLeaderChannel(userId);
+            if (slCh && String(slCh) === String(channelKey)) allowed = true;
+          } catch (_e) {}
+        }
+        if (!allowed) {
           await api.answerCallbackQuery({
             callback_query_id: cq.id,
-            text: 'الان شیفت این کانال را ندارید',
+            text: 'الان شیفت/دسترسی این کانال را ندارید',
             show_alert: true,
           });
           return;
