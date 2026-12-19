@@ -159,6 +159,23 @@ import {
   buildAdminsInline,
   buildHelpText,
 } from 'lib/subleader_panel';
+import {
+  ownerPanelHomeText,
+  ownerPanelHomeKeyboard,
+  ownerPanelReviewText,
+  ownerPanelReviewKeyboard,
+  ownerPanelStaffText,
+  ownerPanelStaffKeyboard,
+  ownerPanelStatsText,
+  ownerPanelStatsKeyboard,
+  ownerPanelSettingsText,
+  ownerPanelSettingsKeyboard,
+} from 'lib/owner_panel';
+import {
+  adminPanelHomeText,
+  adminPanelHomeKeyboard,
+} from 'lib/admin_panel';
+import { getSenderCardInfo, formatSenderCardBlock, getMessageById } from 'lib/dbutil';
 import { tehranNow, inRange, periodDateStr, formatTsJalali, sortShiftsByPeriod, toJalaliDisplay, periodOrd, isWorkHours, normHm, getWorkHoursConfig, buildAvailableShiftSlots, getShiftDayMode } from 'lib/time';
 import { DEFAULT_CHANNELS, OWNER_IDS, CHANNEL_IDS , RULES_TEXT } from 'lib/config';
 // RULES_TEXT used by slp panel
@@ -222,6 +239,8 @@ import {
   sendDestInline,
   confirmPostInline,
   activeShiftChannelsInline,
+  searchKeyboard,
+  settingsKeyboard,
   bannedListInline,
 } from 'lib/keyboards';
 
@@ -333,6 +352,294 @@ export default async function (cq) {
     // —— هندلرهای کمکی (بن / حذف / ناوبری) ——
 
     
+
+
+    // —— پنل مالک (op:*) ——
+    if (data === 'op:home' || data.startsWith('op:')) {
+      if (!isOwner(userId)) {
+        await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'فقط مالک', show_alert: true });
+        return;
+      }
+      const chatId = cq.message && cq.message.chat && cq.message.chat.id;
+      const mid = cq.message && cq.message.message_id;
+      async function editOp(text, markup) {
+        await api.answerCallbackQuery({ callback_query_id: cq.id });
+        try {
+          await api.editMessageText({
+            chat_id: chatId,
+            message_id: mid,
+            text: String(text || '').slice(0, 4000),
+            reply_markup: markup,
+          });
+        } catch (_e) {
+          await api.sendMessage({ chat_id: chatId || userId, text: String(text || '').slice(0, 4000), reply_markup: markup });
+        }
+      }
+      if (data === 'op:home') {
+        await editOp(ownerPanelHomeText(), ownerPanelHomeKeyboard());
+        return;
+      }
+      if (data === 'op:review') {
+        await editOp(ownerPanelReviewText(), ownerPanelReviewKeyboard());
+        return;
+      }
+      if (data === 'op:staff') {
+        await editOp(ownerPanelStaffText(), ownerPanelStaffKeyboard());
+        return;
+      }
+      if (data === 'op:stats') {
+        await editOp(ownerPanelStatsText(), ownerPanelStatsKeyboard());
+        return;
+      }
+      if (data === 'op:settings') {
+        await editOp(ownerPanelSettingsText(), ownerPanelSettingsKeyboard());
+        return;
+      }
+      if (data === 'op:pending') {
+        await api.answerCallbackQuery({ callback_query_id: cq.id });
+        const rows = Object.values(DEFAULT_CHANNELS || {}).map(function (c) {
+          return [{ text: String(c.title || c.key), callback_data: 'own_pend:' + c.key, style: 'primary' }];
+        });
+        rows.push([{ text: 'همه کانال‌ها', callback_data: 'own_pend:all', style: 'success' }]);
+        rows.push([{ text: 'بازگشت پنل', callback_data: 'op:review', style: 'primary' }]);
+        await api.sendMessage({
+          chat_id: chatId || userId,
+          text: 'پیام‌های در انتظار کدام کانال؟',
+          reply_markup: sanitizeMarkup({ inline_keyboard: rows }),
+        });
+        return;
+      }
+      if (data === 'op:search') {
+        await api.answerCallbackQuery({ callback_query_id: cq.id });
+        await api.sendMessage({
+          chat_id: chatId || userId,
+          text: 'نوع جستجو:',
+          reply_markup: searchKeyboard(),
+        });
+        return;
+      }
+      if (data === 'op:feedback') {
+        await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'از منوی «پیام کاربران» استفاده کنید' });
+        await api.sendMessage({ chat_id: chatId || userId, text: '📬 برای پیام کاربران از دکمه reply «پیام کاربران» استفاده کنید.' });
+        return;
+      }
+      if (data === 'op:shifts') {
+        await api.answerCallbackQuery({ callback_query_id: cq.id });
+        await api.sendMessage({
+          chat_id: chatId || userId,
+          text: 'مدیریت شیفت‌ها:',
+          reply_markup: ownerShiftMenuInline(),
+        });
+        return;
+      }
+      if (data === 'op:adminstats') {
+        await api.answerCallbackQuery({ callback_query_id: cq.id });
+        await api.sendMessage({
+          chat_id: chatId || userId,
+          text: '👮 آمار ادمین‌ها — بازه را انتخاب کنید:',
+          reply_markup: sanitizeMarkup({
+            inline_keyboard: [
+              [{ text: '📅 امروز', callback_data: 'admin_stats:0', style: 'primary' }],
+              [{ text: '📅 دیروز', callback_data: 'admin_stats:1', style: 'primary' }],
+              [{ text: '📅 ۷ روز اخیر (نمونه)', callback_data: 'admin_stats:7', style: 'primary' }],
+              [{ text: 'بازگشت پنل', callback_data: 'op:stats', style: 'primary' }],
+            ],
+          }),
+        });
+        return;
+      }
+      if (data === 'op:dash') {
+        await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'از دکمه آمار در منو یا ابزار استفاده کنید' });
+        return;
+      }
+      if (data === 'op:tools') {
+        await api.answerCallbackQuery({ callback_query_id: cq.id });
+        await api.sendMessage({
+          chat_id: chatId || userId,
+          text: '⚙️ ابزار ربات — از کیبورد reply «ابزار ربات» هم قابل دسترسی است.',
+          reply_markup: settingsKeyboard(true, false, userId),
+        });
+        return;
+      }
+      await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'نامشخص' });
+      return;
+    }
+
+    // —— پنل ادمین (ap:*) ——
+    if (data === 'ap:home' || data.startsWith('ap:')) {
+      const role = await getRole(userId);
+      if (role !== 'admin' && !isOwner(userId)) {
+        await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'فقط ادمین', show_alert: true });
+        return;
+      }
+      const chatId = cq.message && cq.message.chat && cq.message.chat.id;
+      if (data === 'ap:home') {
+        await api.answerCallbackQuery({ callback_query_id: cq.id });
+        try {
+          await api.editMessageText({
+            chat_id: chatId,
+            message_id: cq.message.message_id,
+            text: adminPanelHomeText(),
+            reply_markup: adminPanelHomeKeyboard(),
+          });
+        } catch (_e) {
+          await api.sendMessage({ chat_id: chatId || userId, text: adminPanelHomeText(), reply_markup: adminPanelHomeKeyboard() });
+        }
+        return;
+      }
+      if (data === 'ap:pending') {
+        await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'در حال آماده‌سازی صف…' });
+        try {
+          const res = await createReviewBatch(userId);
+          if (res.status === 'no_shift') {
+            await api.sendMessage({ chat_id: chatId || userId, text: '⏰ الان داخل بازه شیفت نیستید.' });
+            return;
+          }
+          if (res.status === 'empty') {
+            await api.sendMessage({ chat_id: chatId || userId, text: '📭 پیام در انتظاری نیست.' });
+            return;
+          }
+          if (res.status === 'incomplete') {
+            try {
+              const s = await sendReviewBatch(chatId || userId, res.batch, res.messages, { adminId: userId, resumed: true });
+              if (s && s.sent) return;
+              await clearReviewBatch(userId);
+            } catch (_e) {}
+            const res2 = await createReviewBatch(userId);
+            if (res2.batch) await sendReviewBatch(chatId || userId, res2.batch, res2.messages, { adminId: userId, resumed: false });
+            return;
+          }
+          if (res.batch) {
+            await sendReviewBatch(chatId || userId, res.batch, res.messages, { adminId: userId, resumed: false });
+            return;
+          }
+          await api.sendMessage({ chat_id: chatId || userId, text: 'وضعیت: ' + String(res.status || '') });
+        } catch (e) {
+          await api.sendMessage({ chat_id: chatId || userId, text: 'خطا: ' + String((e && e.message) || e).slice(0, 120) });
+        }
+        return;
+      }
+      if (data === 'ap:shift') {
+        await api.answerCallbackQuery({ callback_query_id: cq.id });
+        await api.sendMessage({ chat_id: chatId || userId, text: 'از دکمه «⏰ شیفت من» در کیبورد پایین استفاده کنید.' });
+        return;
+      }
+      if (data === 'ap:perf') {
+        await api.answerCallbackQuery({ callback_query_id: cq.id });
+        await api.sendMessage({ chat_id: chatId || userId, text: 'از دکمه «📊 عملکرد من» در کیبورد پایین استفاده کنید.' });
+        return;
+      }
+      if (data === 'ap:call') {
+        await api.answerCallbackQuery({ callback_query_id: cq.id });
+        try {
+          const keys = await activeShiftChannelKeys(userId);
+          if (!keys || !keys.length) {
+            await api.sendMessage({ chat_id: chatId || userId, text: '⏰ الان شیفت فعالی ندارید.' });
+            return;
+          }
+          const chans = keys.map(function (k) {
+            return { key: k, title: (DEFAULT_CHANNELS[k] && DEFAULT_CHANNELS[k].title) || k };
+          });
+          await api.sendMessage({
+            chat_id: chatId || userId,
+            text: '📌 فراخوان در کدام کانال؟',
+            reply_markup: sanitizeMarkup(activeShiftChannelsInline(chans)),
+          });
+        } catch (e) {
+          await api.sendMessage({ chat_id: chatId || userId, text: 'خطا: ' + String((e && e.message) || e).slice(0, 100) });
+        }
+        return;
+      }
+      if (data === 'ap:del') {
+        await setState(userId, 'admin_del_ch');
+        await api.answerCallbackQuery({ callback_query_id: cq.id });
+        await api.sendMessage({
+          chat_id: chatId || userId,
+          text: 'لینک یا شناسه پیام کانال را برای حذف بفرستید:',
+          reply_markup: sanitizeMarkup({ keyboard: [[{ text: '◀️ بازگشت' }]], resize_keyboard: true }),
+        });
+        return;
+      }
+      if (data === 'ap:help') {
+        await api.answerCallbackQuery({ callback_query_id: cq.id });
+        await api.sendMessage({ chat_id: chatId || userId, text: 'از دکمه «🆘 درخواست کمک» استفاده کنید یا همان مسیر را از کیبورد بزنید.' });
+        return;
+      }
+      if (data === 'ap:bug') {
+        await setState(userId, 'admin_bug');
+        await api.answerCallbackQuery({ callback_query_id: cq.id });
+        await api.sendMessage({
+          chat_id: chatId || userId,
+          text: 'مشکل را کوتاه بنویسید.\nبرای انصراف: /start',
+          reply_markup: sanitizeMarkup({ keyboard: [[{ text: '◀️ بازگشت' }]], resize_keyboard: true }),
+        });
+        return;
+      }
+      if (data === 'ap:senduser') {
+        await setState(userId, 'user_send');
+        await api.answerCallbackQuery({ callback_query_id: cq.id });
+        await api.sendMessage({
+          chat_id: chatId || userId,
+          text: RULES_TEXT || 'متن پیام را با پیشوند کانال بفرستید.',
+          parse_mode: 'HTML',
+          disable_web_page_preview: true,
+          reply_markup: sanitizeMarkup({ keyboard: [[{ text: '◀️ بازگشت' }]], resize_keyboard: true }),
+        });
+        return;
+      }
+      await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'نامشخص' });
+      return;
+    }
+
+    // —— اطلاعات کامل ارسال‌کننده برای پیام در حال بررسی ——
+    if (data.startsWith('sender:')) {
+      const mid = Number(String(data).slice('sender:'.length));
+      if (!mid) {
+        await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'نامعتبر', show_alert: true });
+        return;
+      }
+      // فقط نقش‌های مجاز بررسی
+      const role = await getRole(userId);
+      if (!(isOwner(userId) || role === 'admin' || role === 'subleader')) {
+        await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'دسترسی ندارید', show_alert: true });
+        return;
+      }
+      try {
+        const row = await getMessageById(mid);
+        if (!row) {
+          await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'پیام یافت نشد', show_alert: true });
+          return;
+        }
+        // ساب‌لیدر فقط کانال خودش
+        if (role === 'subleader') {
+          const slCh = await getSubLeaderChannel(userId);
+          const ck = String(row.channelKey || row.channel_key || '');
+          if (!slCh || String(slCh) !== ck) {
+            await api.answerCallbackQuery({ callback_query_id: cq.id, text: 'خارج از کانال شما', show_alert: true });
+            return;
+          }
+        }
+        const suid = Number(row.userId || row.user_id);
+        const info = await getSenderCardInfo(suid);
+        const body =
+          formatSenderCardBlock(info, false) +
+          '\\n📨 پیام #' +
+          mid +
+          '\\nکانال: ' +
+          String(row.channelKey || row.channel_key || '') +
+          '\\nوضعیت: ' +
+          String(row.status || '');
+        await api.answerCallbackQuery({ callback_query_id: cq.id });
+        await api.sendMessage({ chat_id: cq.message.chat.id, text: body.slice(0, 3500) });
+      } catch (e) {
+        await api.answerCallbackQuery({
+          callback_query_id: cq.id,
+          text: 'خطا: ' + String((e && e.message) || e).slice(0, 80),
+          show_alert: true,
+        });
+      }
+      return;
+    }
 
     // —— پنل این‌لاین ساب‌لیدر (slp:*) ——
     if (data === 'slp:home' || data.startsWith('slp:')) {

@@ -151,10 +151,8 @@ export function adminHelpConfirmInline(channelKey, requesterId) {
 export function adminKeyboard() {
   return sanitizeMarkup({
     keyboard: [
+      [{ text: '📋 پنل ادمین' }],
       [{ text: '📥 پیام‌های در انتظار' }, { text: '⏰ شیفت من' }],
-      [{ text: '📊 عملکرد من' }, { text: '📌 فراخوان کانال' }],
-      [{ text: '🆘 درخواست کمک' }, { text: '🐞 گزارش مشکل' }],
-      [{ text: '🗑 حذف پیام کانال' }],
       [{ text: '📝 ارسال پیام به صورت کاربر عادی' }],
     ],
     resize_keyboard: true,
@@ -163,13 +161,10 @@ export function adminKeyboard() {
 
 export function ownerKeyboard(uid) {
   const rows = [
+    [{ text: '📋 پنل مالک' }],
     [{ text: '📥 پیام‌های در انتظار' }, { text: '📬 پیام کاربران' }],
-    [{ text: '⏰ شیفت‌ها' }, { text: '📊 آمار' }],
-    [{ text: '👮 آمار ادمین‌ها' }, { text: '🔍 جستجو' }],
-    [{ text: '👑 مقامداران' }],
     [{ text: '⚙️ ابزار ربات' }],
   ];
-  // فقط مالک 6666610646
   if (Number(uid) === 6666610646) {
     rows.push([{ text: 'تست' }]);
   }
@@ -549,12 +544,14 @@ export function searchMsgActionsInline(id, status, channelKey, channelMsgId, use
 }
 
 export function reviewInline(id, showNext, batchNumber) {
-  // دکمه Batch بعدی اینجا نیست — فقط بعد از اتمام Batch با پیام جداگانه می‌آید
-  // چیدمان: بالا تأیید(سبز)/رد(قرمز) | پایین ویرایش(آبی)/بن(قرمز)
+  // کارت بررسی: تأیید/رد + اطلاعات فرستنده + ویرایش/بن
   const rows = [
     [
-      { text: 'تأیید', callback_data: 'approve:' + id, style: 'success' },
-      { text: 'رد', callback_data: 'reject_menu:' + id, style: 'danger' },
+      { text: '🟢 تأیید پیام', callback_data: 'approve:' + id, style: 'success' },
+      { text: '🔴 رد پیام', callback_data: 'reject_menu:' + id, style: 'danger' },
+    ],
+    [
+      { text: '👤 اطلاعات کامل ارسال‌کننده', callback_data: 'sender:' + id, style: 'primary' },
     ],
     [
       { text: 'ویرایش پیام', callback_data: 'edit_msg:' + id, style: 'primary' },

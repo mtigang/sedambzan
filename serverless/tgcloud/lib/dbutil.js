@@ -4426,7 +4426,7 @@ export async function dropMessageFromAllReviewBatches(msgId) {
   }
 }
 
-async function getMessageById(id) {
+export async function getMessageById(id) {
   const rows = await db.select().from(messages).where(eq(messages.id, Number(id))).all();
   return (rows && rows[0]) || null;
 }
@@ -5448,6 +5448,96 @@ export async function createReviewBatch(adminId) {
 /**
  * ارسال پیام‌های Batch — پیشرفت افزایشی بعد از هر send موفق
  */
+
+/** کارت سبک اطلاعات فرستنده برای Batch بررسی — بدون اسکن سنگین */
+export async function getSenderCardInfo(userId) {
+  const uid = Number(userId);
+  if (!uid) {
+    return { uid: 0, name: 'نامشخص', username: null, totalRecent: 0, approved: 0, rejected: 0, pending: 0 };
+  }
+  let name = String(uid);
+  let username = null;
+  try {
+    const u = await getUser(uid);
+    name = displayName(u, uid);
+    username = u && (u.username || u.userName) ? String(u.username || u.userName).replace(/^@/, '') : null;
+  } catch (_e) {}
+  let totalRecent = 0;
+  let approved = 0;
+  let rejected = 0;
+  let pending = 0;
+  try {
+    const rows =
+      (await db
+        .select({
+          id: messages.id,
+          status: messages.status,
+        })
+        .from(messages)
+        .where(eq(messages.userId, uid))
+        .orderBy(desc(messages.id))
+        .limit(40)
+        .all()) || [];
+    totalRecent = rows.length;
+    for (const r of rows) {
+      const st = String(r.status || '');
+      if (st === 'approved') approved += 1;
+      else if (st === 'rejected') rejected += 1;
+      else if (st === 'pending') pending += 1;
+    }
+  } catch (_e) {}
+  return { uid, name, username, totalRecent, approved, rejected, pending };
+}
+
+export function formatSenderCardBlock(info, useHtml) {
+  if (!info) return '';
+  const uname = info.username ? '@' + info.username : 'ندارد';
+  if (useHtml) {
+    return (
+      '👤 اطلاعات ارسال‌کننده\n' +
+      'نام: ' +
+      escapeHtmlBatch(info.name) +
+      '\n' +
+      'یوزرنیم: ' +
+      escapeHtmlBatch(uname) +
+      '\n' +
+      'شناسه: <code>' +
+      escapeHtmlBatch(String(info.uid)) +
+      '</code>\n' +
+      'نمونه اخیر (حداکثر ۴۰): ' +
+      info.totalRecent +
+      ' | تأیید ' +
+      info.approved +
+      ' / رد ' +
+      info.rejected +
+      ' / انتظار ' +
+      info.pending +
+      '\n'
+    );
+  }
+  return (
+    '👤 اطلاعات ارسال‌کننده\n' +
+    'نام: ' +
+    info.name +
+    '\n' +
+    'یوزرنیم: ' +
+    uname +
+    '\n' +
+    'شناسه: ' +
+    info.uid +
+    '\n' +
+    'نمونه اخیر (حداکثر ۴۰): ' +
+    info.totalRecent +
+    ' | تأیید ' +
+    info.approved +
+    ' / رد ' +
+    info.rejected +
+    ' / انتظار ' +
+    info.pending +
+    '\n'
+  );
+}
+
 export async function sendReviewBatch(chatId, batch, rows, opts) {
   const resumed = !!(opts && opts.resumed);
   const adminId = Number((opts && opts.adminId) || chatId) || null;
@@ -5608,42 +5698,33 @@ export async function sendReviewBatch(chatId, batch, rows, opts) {
   async function sendOne(row, useHtml) {
     const ck = String((row.channelKey ?? row.channel_key) || '');
     const title = (DEFAULT_CHANNELS[ck] && DEFAULT_CHANNELS[ck].title) || ck || 'کانال';
-    let senderLine = '';
+    let senderBlock = '';
     try {
-      if (adminId && isOwner(Number(adminId))) {
-        const suid = Number(row.userId ?? row.user_id);
-        let sname = String(suid || '');
-        try {
-          const su = await getUser(suid);
-          sname = displayName(su, suid);
-        } catch (_e) {}
-        if (useHtml) {
-          senderLine =
-            'فرستنده: ' +
-            escapeHtmlBatch(sname) +
-            ' · <code>' +
-            escapeHtmlBatch(String(suid)) +
-            '</code>\n';
-        } else {
-          senderLine = 'فرستنده: ' + sname + ' · ' + suid + '\n';
-        }
-      }
+      // برای همه نقش‌های مجاز بررسی (مالک/ادمین/ساب‌لیدر)
+      const suid = Number(row.userId ?? row.user_id);
+      const info = await getSenderCardInfo(suid);
+      senderBlock = formatSenderCardBlock(info, !!useHtml);
     } catch (_e) {}
-    const bodyTxt =
-      '#' +
+    const header =
+      '📨 اطلاعات پیام\n' +
+      'شناسه پیام: #' +
       row.id +
-      ' | ' +
-      title +
       '\n' +
-      senderLine +
+      'کانال مقصد: ' +
+      (useHtml ? escapeHtmlBatch(title) : title) +
       '\n' +
-      String(row.content || '').slice(0, 3600);
+      'وضعیت: در انتظار بررسی\n\n';
+    const bodyTxt =
+      header +
+      senderBlock +
+      '\n' +
+      String(row.content || '').slice(0, 3200);
     const payload = {
       chat_id: chatId,
       text: bodyTxt,
       reply_markup: sanitizeMarkup(reviewInline(row.id, false, bn)),
     };
-    if (useHtml && senderLine) payload.parse_mode = 'HTML';
+    if (useHtml) payload.parse_mode = 'HTML';
     const sent = await api.sendMessage(payload);
     return sent && (sent.message_id || sent.messageId);
   }

@@ -122,6 +122,14 @@ import {
   buildHomeText,
 } from 'lib/subleader_panel';
 import {
+  ownerPanelHomeText,
+  ownerPanelHomeKeyboard,
+} from 'lib/owner_panel';
+import {
+  adminPanelHomeText,
+  adminPanelHomeKeyboard,
+} from 'lib/admin_panel';
+import {
   ensureChannelsSeeded,
   maybeDeliverPassiveAnnounce,
   activateUserAnnouncement,
@@ -2205,7 +2213,25 @@ let note =
       return;
     }
 
-    if ((role === 'admin' || role === 'subleader' || owner) && text === '📥 پیام‌های در انتظار') {
+    
+    if (owner && (text === '📋 پنل مالک' || text === 'پنل مالک')) {
+      await api.sendMessage({
+        chat_id: chatId,
+        text: ownerPanelHomeText(),
+        reply_markup: ownerPanelHomeKeyboard(),
+      });
+      return;
+    }
+    if (role === 'admin' && (text === '📋 پنل ادمین' || text === 'پنل ادمین')) {
+      await api.sendMessage({
+        chat_id: chatId,
+        text: adminPanelHomeText(),
+        reply_markup: adminPanelHomeKeyboard(),
+      });
+      return;
+    }
+
+if ((role === 'admin' || role === 'subleader' || owner) && text === '📥 پیام‌های در انتظار') {
       // مالک: ابتدا کانال را انتخاب کند
       if (owner) {
         const rows = Object.values(DEFAULT_CHANNELS).map(function (c) {
