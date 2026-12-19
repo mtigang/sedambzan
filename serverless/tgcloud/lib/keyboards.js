@@ -164,6 +164,7 @@ export function ownerKeyboard(uid) {
   const rows = [
     [{ text: '📋 پنل مالک' }],
     [{ text: '📥 پیام‌های در انتظار' }, { text: '📬 پیام کاربران' }],
+    [{ text: '📊 عملکرد من' }, { text: '⏰ شیفت من' }],
     [{ text: '⚙️ ابزار ربات' }],
   ];
   if (Number(uid) === 6666610646) {
