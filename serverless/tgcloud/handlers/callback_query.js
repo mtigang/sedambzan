@@ -580,7 +580,19 @@ export default async function (cq) {
       }
       if (data === 'ap:help') {
         await api.answerCallbackQuery({ callback_query_id: cq.id });
-        await api.sendMessage({ chat_id: chatId || userId, text: 'از دکمه «🆘 درخواست کمک» استفاده کنید یا همان مسیر را از کیبورد بزنید.', reply_markup: role === 'admin' ? adminKeyboard() : ownerKeyboard(userId) });
+        if (role !== 'admin') {
+          await api.sendMessage({
+            chat_id: chatId || userId,
+            text: 'درخواست کمک مخصوص ادمین‌های کانال است؛ برای امکانات مدیریتی از پنل مالک استفاده کنید.',
+            reply_markup: ownerKeyboard(userId),
+          });
+          return;
+        }
+        await api.sendMessage({
+          chat_id: chatId || userId,
+          text: 'از دکمه «🆘 درخواست کمک» در کیبورد پایین استفاده کنید.',
+          reply_markup: adminKeyboard(),
+        });
         return;
       }
       if (data === 'ap:bug') {
