@@ -153,6 +153,7 @@ export function adminKeyboard() {
     keyboard: [
       [{ text: '📋 پنل ادمین' }],
       [{ text: '📥 پیام‌های در انتظار' }, { text: '⏰ شیفت من' }],
+      [{ text: '📊 عملکرد من' }, { text: '🆘 درخواست کمک' }],
       [{ text: '📝 ارسال پیام به صورت کاربر عادی' }],
     ],
     resize_keyboard: true,
@@ -163,6 +164,7 @@ export function ownerKeyboard(uid) {
   const rows = [
     [{ text: '📋 پنل مالک' }],
     [{ text: '📥 پیام‌های در انتظار' }, { text: '📬 پیام کاربران' }],
+    [{ text: '📊 عملکرد من' }, { text: '⏰ شیفت من' }],
     [{ text: '⚙️ ابزار ربات' }],
   ];
   if (Number(uid) === 6666610646) {
@@ -1164,16 +1166,16 @@ export function msgSearchActionsInline(msgId, status, channelKey, channelMsgId) 
   const rows = [];
   if (st === 'pending') {
     rows.push([
-      { text: '✅ تأیید', callback_data: 'smsg_ok:' + msgId, style: 'success' },
-      { text: '❌ رد', callback_data: 'smsg_no:' + msgId, style: 'danger' },
+      { text: '✅ تأیید', callback_data: 'search_approve:' + msgId, style: 'success' },
+      { text: '❌ رد', callback_data: 'reject_direct:' + msgId, style: 'danger' },
     ]);
   } else if (st === 'rejected') {
     rows.push([
-      { text: '✅ تأیید مجدد', callback_data: 'smsg_ok:' + msgId, style: 'success' },
+      { text: '✅ تأیید مجدد', callback_data: 'search_approve:' + msgId, style: 'success' },
     ]);
   } else if (st === 'approved') {
     rows.push([
-      { text: '❌ رد', callback_data: 'smsg_no:' + msgId, style: 'danger' },
+      { text: '❌ رد', callback_data: 'reject_direct:' + msgId, style: 'danger' },
     ]);
   }
   let delData = 'smsg_del:' + msgId;

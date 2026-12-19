@@ -1,1 +1,4 @@
-Authoritative deploy paths: tgcloud/handlers/* and tgcloud/lib/*
+Canonical editable sources: handlers/*, lib/*, schema.js, and endpoints/*.
+Runtime deployment mirror: tgcloud/handlers/* and tgcloud/lib/*.
+Run scripts/safe-deploy.sh (or npm run deploy) to sync canonical sources into tgcloud/ before pushing.
+Do not treat tgcloud/ as the source of truth; direct edits there are overwritten by the safe deploy sync.

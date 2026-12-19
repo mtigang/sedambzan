@@ -5,7 +5,7 @@
   "description": "ربات آرال — نسخه Telegram Serverless (tgcloud)",
   "type": "module",
   "scripts": {
-    "deploy": "tgcloud push",
+    "deploy": "bash scripts/safe-deploy.sh",
     "status": "tgcloud status",
     "diff": "tgcloud diff",
     "migrate": "tgcloud migrate",
