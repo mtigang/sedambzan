@@ -212,8 +212,9 @@ export function validateAndFix(message) {
     if (/^امروز/.test(softTrim) || /امروز/.test(softTrim)) {
       extra =
         '\n\nراهنمای کانال امروز:\n' +
-        'قالب درست: امروز [متن] کاملا [همان متن]\n' +
-        'مثال: امروز خواب‌آلود کاملا خواب‌آلود';
+        'قالب: امروز [متن اول] کاملا [متن دوم]\n' +
+        'مثال: امروز میدیم کاملا خواب‌آلود\n' +
+        'متن اول و دوم می‌توانند متفاوت باشند.';
     } else if (/^آرزو|^ارزو/.test(softTrim)) {
       extra =
         '\n\nراهنمای آرزو میکنم:\n' +
@@ -276,26 +277,25 @@ export function validateAndFix(message) {
     // اگر کاربر کل قالب را نوشته: آرزو میکنم X .
     content = 'آرزو میکنم ' + body + ' .';
   } else if (ch.key === 'emrooz') {
-    // قالب: امروز {متن} کاملا {متن}
-    let userPart = body;
+    // قالب: امروز {متن۱} کاملا {متن۲} — دو بخش می‌توانند متفاوت باشند
     const m = body.match(/^(.+?)\s+کاملا\s+(.+)$/);
+    let left = '';
+    let right = '';
     if (m) {
-      userPart = m[1].trim();
-      if (!userPart && m[2]) userPart = m[2].trim();
-    } else {
-      userPart = body.replace(/\s*کاملا\s*/g, ' ').replace(/\s+/g, ' ').trim();
+      left = m[1].replace(/\s+/g, ' ').trim();
+      right = m[2].replace(/\s+/g, ' ').trim().replace(/\s*[.]\s*$/, '').trim();
     }
-    userPart = userPart.replace(/\s*[.]\s*$/, '').trim();
-    if (!userPart) {
+    if (!left || !right) {
       return {
         ok: false,
         error:
           '🚫 قالب کانال «امروز» ناقص است.\n\n' +
-          'درست:\nامروز خواب‌آلود کاملا خواب‌آلود\n\n' +
-          'یعنی: امروز + متن شما + کاملا + همان متن',
+          'قالب درست:\nامروز [متن اول] کاملا [متن دوم]\n\n' +
+          'مثال:\nامروز میدیم کاملا خواب‌آلود\n\n' +
+          'نکته: متن اول و دوم می‌توانند متفاوت باشند.',
       };
     }
-    content = 'امروز ' + userPart + ' کاملا ' + userPart;
+    content = 'امروز ' + left + ' کاملا ' + right;
   } else {
     // قالب عمومی قبلی: پیشوند + بدنه + « .»
     text = text.replace(/\s*[.]\s*$/, '').replace(/\s+$/, '') + ' .';
