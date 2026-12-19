@@ -1165,8 +1165,8 @@ export function msgSearchActionsInline(msgId, status, channelKey, channelMsgId) 
   const rows = [];
   if (st === 'pending') {
     rows.push([
-      { text: '✅ تأیید', callback_data: 'smsg_ok:' + msgId, style: 'success' },
-      { text: '❌ رد', callback_data: 'smsg_no:' + msgId, style: 'danger' },
+      { text: '✅ تأیید', callback_data: 'search_approve:' + msgId, style: 'success' },
+      { text: '❌ رد', callback_data: 'reject_direct:' + msgId, style: 'danger' },
     ]);
   } else if (st === 'rejected') {
     rows.push([
