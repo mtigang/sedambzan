@@ -153,6 +153,7 @@ export function adminKeyboard() {
     keyboard: [
       [{ text: '📋 پنل ادمین' }],
       [{ text: '📥 پیام‌های در انتظار' }, { text: '⏰ شیفت من' }],
+      [{ text: '📊 عملکرد من' }, { text: '🆘 درخواست کمک' }],
       [{ text: '📝 ارسال پیام به صورت کاربر عادی' }],
     ],
     resize_keyboard: true,
