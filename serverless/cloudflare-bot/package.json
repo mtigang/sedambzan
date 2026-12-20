@@ -1,0 +1,22 @@
+{
+  "name": "aral-cloudflare-bot",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Cloudflare Workers runtime for Aral Telegram bot with D1",
+  "scripts": {
+    "sync-source": "node scripts/sync-from-tgcloud.mjs",
+    "dev": "wrangler dev",
+    "check": "wrangler deploy --dry-run --outdir .wrangler-dry-run",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "drizzle-orm": "^0.45.4"
+  },
+  "devDependencies": {
+    "wrangler": "^4.45.0"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
