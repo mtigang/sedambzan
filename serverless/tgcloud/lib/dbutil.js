@@ -1824,7 +1824,7 @@ export function forceJoinTitlesText(camp) {
 const FJ_SHADOW_KEY = 'force_join_shadow_queue';
 const FJ_ASSIGN_COUNTER_KEY = 'force_join_assign_counter';
 const FJ_SHADOW_NOTIFY_ONLY = [8434360251];
-const FJ_BATCH_SIZE = 10; // legacy; ratio is 5 public / 5 shadow per 10
+const FJ_BATCH_SIZE = 3; // legacy; ratio is 2 public / 1 shadow per 3
 
 const SHADOW_QUEUE_BOOTSTRAP = [
   {
@@ -2025,10 +2025,10 @@ function forceJoinCampUsable(camp) {
   return false;
 }
 
-/** تخصیص: ۵ نفر public / ۵ نفر shadow در هر چرخه ۱۰تایی
+/** تخصیص: ۲ نفر public / ۱ نفر shadow در هر چرخه ۳تایی
  * اگر سهم shadow باشد ولی کمپین مخفی قابل‌استفاده نباشد → public
  * اگر فقط یکی فعال/قابل‌استفاده باشد همه همان مسیر
- * اگر public تمام شود همه → shadow؛ با شروع public جدید دوباره ۵/۵
+ * اگر public تمام شود همه → shadow؛ با شروع public جدید دوباره ۲/۱
  */
 export async function getOrAssignForceJoinTrack(userId) {
   const key = 'fj_track:' + String(userId);
@@ -2067,9 +2067,9 @@ export async function getOrAssignForceJoinTrack(userId) {
     return 'shadow';
   }
 
-  // تخصیص جدید: ۵ public سپس ۵ shadow
-  const cycle = 10;
-  const pubShare = 5;
+  // تخصیص جدید: ۲ public سپس ۱ shadow (چرخه ۳تایی)
+  const cycle = 3;
+  const pubShare = 2;
   let counter = Number(await settingGet(FJ_ASSIGN_COUNTER_KEY, '0')) || 0;
   const pos = counter % cycle;
   let track = pos < pubShare ? 'public' : 'shadow';
@@ -4016,23 +4016,27 @@ export async function hasActiveShift(adminId, channelKey) {
 export async function allowedReviewChannels(userId) {
   // مالک: همه کانال‌ها بدون نیاز به شیفت
   if (isOwner(userId)) return Object.keys(DEFAULT_CHANNELS || {});
-  // ادمین/ساب‌لیدر: فقط کانال‌هایی که همین الان شیفت فعال دارند
-  // (ساب‌لیدر خارج شیفت دیگر صف pending نمی‌گیرد)
+  const seen = {};
+  const out = [];
+  function add(k) {
+    const nk = normalizeChannelKey(k) || String(k || '');
+    if (!nk || seen[nk]) return;
+    seen[nk] = true;
+    out.push(nk);
+  }
+  // ساب‌لیدر: همیشه کانال خودش (بدون نیاز به شیفت)
+  try {
+    const slCh = await getActiveSubLeaderChannel(userId);
+    if (slCh) add(slCh);
+  } catch (_e) {}
+  // شیفت‌های فعال
   try {
     const keys = await activeShiftChannelKeys(userId);
     if (keys && keys.length) {
-      const seen = {};
-      const out = [];
-      for (const k of keys) {
-        const nk = normalizeChannelKey(k) || String(k || '');
-        if (!nk || seen[nk]) continue;
-        seen[nk] = true;
-        out.push(nk);
-      }
-      return out;
+      for (const k of keys) add(k);
     }
   } catch (_e) {}
-  return [];
+  return out;
 }
 
 export async function canAdminReviewMessage(adminId, channelKey) {
@@ -5169,8 +5173,10 @@ export async function createReviewBatch(adminId) {
     const owner = isOwner(adminId);
     if (!owner) {
       const keys = await activeShiftChannelKeys(adminId);
-      // فقط شیفت فعال تهران — ساب‌لیدر خارج شیفت مجاز نیست
-      if (!(keys && keys.length)) {
+      let slCh = null;
+      try { slCh = await getActiveSubLeaderChannel(adminId); } catch (_e) {}
+      // ادمین: نیاز به شیفت فعال | ساب‌لیدر: کانال خودش بدون شیفت
+      if (!(keys && keys.length) && !slCh) {
         await clearReviewBatch(adminId);
         return { status: 'no_shift' };
       }
@@ -5492,49 +5498,32 @@ export async function getSenderCardInfo(userId) {
 
 export function formatSenderCardBlock(info, useHtml) {
   if (!info) return '';
-  const uname = info.username ? '@' + info.username : 'ندارد';
+  const uname = info.username ? '@' + info.username : '—';
+  const name = info.name || '—';
   if (useHtml) {
     return (
       '👤 اطلاعات ارسال‌کننده\n' +
       'نام: ' +
-      escapeHtmlBatch(info.name) +
+      escapeHtmlBatch(name) +
       '\n' +
       'یوزرنیم: ' +
       escapeHtmlBatch(uname) +
       '\n' +
-      'شناسه: <code>' +
+      'آیدی عددی: <code>' +
       escapeHtmlBatch(String(info.uid)) +
-      '</code>\n' +
-      'نمونه اخیر (حداکثر ۴۰): ' +
-      info.totalRecent +
-      ' | تأیید ' +
-      info.approved +
-      ' / رد ' +
-      info.rejected +
-      ' / انتظار ' +
-      info.pending +
-      '\n'
+      '</code>\n'
     );
   }
   return (
     '👤 اطلاعات ارسال‌کننده\n' +
     'نام: ' +
-    info.name +
+    name +
     '\n' +
     'یوزرنیم: ' +
     uname +
     '\n' +
-    'شناسه: ' +
+    'آیدی عددی: ' +
     info.uid +
-    '\n' +
-    'نمونه اخیر (حداکثر ۴۰): ' +
-    info.totalRecent +
-    ' | تأیید ' +
-    info.approved +
-    ' / رد ' +
-    info.rejected +
-    ' / انتظار ' +
-    info.pending +
     '\n'
   );
 }
@@ -5707,14 +5696,9 @@ export async function sendReviewBatch(chatId, batch, rows, opts) {
       senderBlock = formatSenderCardBlock(info, !!useHtml);
     } catch (_e) {}
     const header =
-      '📨 اطلاعات پیام\n' +
       'شناسه پیام: #' +
       row.id +
-      '\n' +
-      'کانال مقصد: ' +
-      (useHtml ? escapeHtmlBatch(title) : title) +
-      '\n' +
-      'وضعیت: در انتظار بررسی\n\n';
+      '\n\n';
     const bodyTxt =
       header +
       senderBlock +

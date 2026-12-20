@@ -9,7 +9,7 @@ import {
   formatTs,
   SL_STATS_WINDOW,
 } from 'lib/subleader_stats';
-import { listAdminsByChannel, displayName } from 'lib/dbutil';
+import { listAdminsByChannel, displayName, getUser, removeChannelAdmin } from 'lib/dbutil';
 import { sanitizeMarkup } from 'lib/keyboards';
 
 export async function requireSubLeaderChannel(userId) {
@@ -27,19 +27,11 @@ export function slpMainKeyboard() {
       ],
       [
         { text: 'مدیریت ادمین‌ها', callback_data: 'slp:admins', style: 'primary' },
-        { text: 'عملکرد ادمین‌ها', callback_data: 'slp:perf', style: 'primary' },
-      ],
-      [
         { text: 'شیفت‌های کانال', callback_data: 'slp:shifts', style: 'primary' },
+      ],
+      [
         { text: 'جستجوی پیام', callback_data: 'slp:search', style: 'primary' },
-      ],
-      [
         { text: 'اطلاعیه به ادمین‌ها', callback_data: 'slp:ann', style: 'primary' },
-        { text: 'ارسال پیام عادی', callback_data: 'slp:senduser', style: 'primary' },
-      ],
-      [
-        { text: 'ابزارهای کانال', callback_data: 'slp:tools', style: 'primary' },
-        { text: 'راهنمای پنل', callback_data: 'slp:help', style: 'primary' },
       ],
     ],
   });
@@ -91,7 +83,9 @@ export async function buildHomeText(channelKey) {
     'کانال: ' +
     title +
     '\n\n' +
-    'وضعیت کلی (۸۰۰۰ پیام اخیر کانال):\n' +
+    'وضعیت کلی (' +
+    SL_STATS_WINDOW +
+    ' پیام اخیر کانال):\n' +
     '• در انتظار: ' +
     perf.pending +
     '\n' +
@@ -211,7 +205,8 @@ export async function buildAdminDetailText(channelKey, adminId) {
   });
   let name = String(adminId);
   try {
-    name = await displayName(adminId);
+    const u = await getUser(adminId);
+    name = displayName(u, adminId);
   } catch (_e) {}
   if (!a) {
     return (
@@ -267,30 +262,48 @@ export async function buildAdminsListText(channelKey) {
   for (let i = 0; i < admins.length; i++) {
     const a = admins[i];
     const uid = a.userId != null ? a.userId : a.user_id;
-    t += i + 1 + '. ' + (a.display || '—') + '\n   🆔 ' + uid + '\n';
+    t += i + 1 + '. ' + (a.display || '—') + '\n   🆔 ' + uid + '\n\n';
   }
-  if (!admins.length) t += 'ادمینی ثبت نشده است.';
+  if (!admins.length) t += 'ادمینی ثبت نشده است.\n';
+  t += '\nاز دکمه‌های زیر برای افزودن یا حذف استفاده کنید.';
   return t.slice(0, 3500);
 }
 
 export function buildAdminsInline(channelKey, admins) {
-  const rows = [];
-  const list = Array.isArray(admins) ? admins : [];
-  for (let i = 0; i < Math.min(list.length, 20); i++) {
-    const a = list[i];
-    const uid = Number(a.userId != null ? a.userId : a.user_id);
-    if (!uid) continue;
-    rows.push([
-      {
-        text: 'جزئیات ' + uid,
-        callback_data: 'slp:admin:' + uid,
-        style: 'primary',
-      },
-    ]);
-  }
-  rows.push([{ text: 'افزودن ادمین', callback_data: 'slp:addadmin', style: 'success' }]);
-  rows.push([{ text: 'بازگشت', callback_data: 'slp:home', style: 'primary' }]);
-  return sanitizeMarkup({ inline_keyboard: rows });
+  return sanitizeMarkup({
+    inline_keyboard: [
+      [
+        { text: '➕ افزودن ادمین', callback_data: 'slp:addadmin', style: 'primary' },
+        { text: '🗑 حذف ادمین', callback_data: 'slp:deladmin', style: 'primary' },
+      ],
+      [{ text: 'بازگشت', callback_data: 'slp:home', style: 'primary' }],
+    ],
+  });
+}
+
+
+export function slpAdminDetailKeyboard(adminId) {
+  const aid = Number(adminId);
+  return sanitizeMarkup({
+    inline_keyboard: [
+      [{ text: '🚫 دیس / حذف ادمین', callback_data: 'slp:adel:' + aid, style: 'danger' }],
+      [{ text: 'مدیریت ادمین‌ها', callback_data: 'slp:admins', style: 'primary' }],
+      [{ text: 'بازگشت', callback_data: 'slp:home', style: 'primary' }],
+    ],
+  });
+}
+
+export function slpAdelConfirmKeyboard(adminId) {
+  const aid = Number(adminId);
+  return sanitizeMarkup({
+    inline_keyboard: [
+      [
+        { text: '✅ بله، حذف شود', callback_data: 'slp:adel_yes:' + aid, style: 'danger' },
+        { text: 'انصراف', callback_data: 'slp:admin:' + aid, style: 'primary' },
+      ],
+      [{ text: 'مدیریت ادمین‌ها', callback_data: 'slp:admins', style: 'primary' }],
+    ],
+  });
 }
 
 export function buildHelpText() {

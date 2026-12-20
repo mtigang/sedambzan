@@ -19,6 +19,7 @@ import {
   isOwner,
   displayName,
   getUser,
+  normalizeChannelKey,
 } from 'lib/dbutil';
 
 const SHIFT_LIMIT = 4000;
@@ -727,7 +728,7 @@ export async function buildOwnerChannelDayReport(channelKey, dateStr) {
         })
         .from(messages)
         .orderBy(desc(messages.id))
-        .limit(4000)
+        .limit(8000)
         .all()) || [];
   } catch (_e) {
     reviewSample = [];
@@ -738,8 +739,9 @@ export async function buildOwnerChannelDayReport(channelKey, dateStr) {
     let n = 0;
     for (const m of reviewSample) {
       if (Number(m.reviewedBy ?? m.reviewed_by) !== aid) continue;
-      const mck = String((m.channelKey ?? m.channel_key) || '');
-      if (mck && mck !== ck) continue;
+      const mck = normalizeChannelKey(m.channelKey ?? m.channel_key) || String((m.channelKey ?? m.channel_key) || '');
+      const ckN = normalizeChannelKey(ck) || ck;
+      if (mck && ckN && mck !== ckN) continue;
       const st = String(m.status || '');
       if (st !== 'approved' && st !== 'rejected') continue;
       const rd = tehranDateOfTs(m.reviewedAt);

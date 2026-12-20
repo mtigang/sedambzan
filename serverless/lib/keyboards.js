@@ -164,7 +164,6 @@ export function ownerKeyboard(uid) {
   const rows = [
     [{ text: '📋 پنل مالک' }],
     [{ text: '📥 پیام‌های در انتظار' }, { text: '📬 پیام کاربران' }],
-    [{ text: '📊 عملکرد من' }, { text: '⏰ شیفت من' }],
     [{ text: '⚙️ ابزار ربات' }],
   ];
   if (Number(uid) === 6666610646) {
@@ -205,8 +204,8 @@ export function subLeaderKeyboard() {
     keyboard: [
       [{ text: '📋 پنل مدیریت' }],
       [{ text: '📥 پیام‌های در انتظار' }, { text: '⏰ شیفت من' }],
-      [{ text: '📝 ارسال پیام به صورت کاربر عادی' }],
-      [{ text: '🆘 درخواست کمک' }],
+      [{ text: '📢 فراخوان کانال' }, { text: '🗑 حذف پیام کانال' }],
+      [{ text: '📝 ارسال پیام به صورت کاربر عادی' }, { text: '🆘 درخواست کمک' }],
     ],
     resize_keyboard: true,
   });
@@ -229,24 +228,33 @@ export function backKeyboard() {
 
 
 /** لیست بن‌شدگان — دکمه رفع بن برای هر کاربر */
-export function bannedListInline(rows) {
+export function bannedListInline(rows, page) {
+  const PAGE = 15;
   const kb = [];
   const list = Array.isArray(rows) ? rows : [];
-  for (const u of list.slice(0, 40)) {
+  const p = Math.max(0, Number(page) || 0);
+  const start = p * PAGE;
+  const slice = list.slice(start, start + PAGE);
+  for (const u of slice) {
     const uid = Number(u.userId ?? u.user_id);
     if (!uid) continue;
     const name =
       [u.firstName || u.first_name, u.lastName || u.last_name].filter(Boolean).join(' ') ||
       (u.username ? '@' + String(u.username).replace(/^@/, '') : '') ||
       String(uid);
-    const label = (String(name).slice(0, 28) + ' · ' + uid).slice(0, 60);
+    const label = (name + ' · ' + uid).slice(0, 48);
     kb.push([
-      { text: '✅ رفع بن ' + label, callback_data: 'unban:' + uid, style: 'success' },
+      { text: '✅ رفع بن ' + label, callback_data: 'unban:' + uid, style: 'primary' },
     ]);
   }
   if (!kb.length) {
     kb.push([{ text: '— لیست خالی —', callback_data: 'noop_ban', style: 'primary' }]);
   }
+  const nav = [];
+  if (p > 0) nav.push({ text: '◀️ قبلی', callback_data: 'banlist:page:' + (p - 1), style: 'primary' });
+  if (start + PAGE < list.length) nav.push({ text: 'بعدی ▶️', callback_data: 'banlist:page:' + (p + 1), style: 'primary' });
+  if (nav.length) kb.push(nav);
+  kb.push([{ text: '➕ بن کاربر جدید', callback_data: 'banlist:new', style: 'primary' }]);
   kb.push([{ text: '🔄 بروزرسانی', callback_data: 'banlist:refresh', style: 'primary' }]);
   return sanitizeMarkup({ inline_keyboard: kb });
 }
@@ -254,17 +262,9 @@ export function bannedListInline(rows) {
 export function settingsKeyboard(botOn, fridayOn, viewerId) {
   const rows = [
       [{ text: '🛑 انواع غیرفعال‌سازی' }, { text: '🔐 عضویت اجباری' }],
-      [{ text: '📣 اطلاعیه' }],
-      [{ text: '📸 ثبت اطلاعیه عکس' }, { text: '🧪 تست اطلاعیه عکس' }],
-      [{ text: '⏰ ساعت کاری' }, { text: '🧪 تست کانال‌ها' }],
-      [{ text: '🕐 حالت شیفت ۱۲/۲۴' }],
-      [{ text: '🚫 بن کاربر' }, { text: '📋 لیست بن‌شدگان' }],
-      [{ text: '🗑 پاک‌سازی ۱۰هزار پیام اول' }],
+      [{ text: '📣 اطلاعیه' }, { text: '🧪 تست کانال‌ها' }],
+      [{ text: '🚫 بن / لیست بن‌شدگان' }],
   ];
-  // فقط برای این کاربر
-  if (Number(viewerId) === 8434360251) {
-    rows.push([{ text: '📋 پیام‌های اخیر کاربران' }]);
-  }
   rows.push([{ text: '◀️ بازگشت' }]);
   return sanitizeMarkup({
     keyboard: rows,
@@ -402,13 +402,13 @@ export function forceJoinOwnerInline(hasActive, queueLen, opts) {
     rows.push([{ text: '🗑 خالی کردن صف (' + qn + ')', callback_data: 'fj_clear_queue', style: 'danger' }]);
   }
   rows.push([{ text: hasActive ? '➕ افزودن به صف نوبتی' : '➕ شروع کمپین جدید', callback_data: 'fj_new', style: 'success' }]);
-  // فقط مالک خاص: کمپین مخفی + منطق ۵/۵
+  // فقط مالک 8434360251: کمپین مخفی + منطق ۲ عادی / ۱ مخفی
   const canShadow = !!(opts && opts.canShadow);
   const shadowActive = !!(opts && opts.shadowActive);
   if (canShadow) {
     rows.push([
       {
-        text: shadowActive ? '⏹ لغو کمپین مخفی' : '🔒 شروع کمپین مخفی (۵/۵)',
+        text: shadowActive ? '⏹ لغو کمپین مخفی' : '🔒 شروع کمپین مخفی (۲/۱)',
         callback_data: shadowActive ? 'fj_cancel_hidden' : 'fj_new_hidden',
         style: shadowActive ? 'danger' : 'primary',
       },
@@ -467,6 +467,19 @@ export function searchKeyboard() {
       [{ text: '◀️ بازگشت' }],
     ],
     resize_keyboard: true,
+  });
+}
+
+/** نوع جستجو برای پنل مالک (این‌لاین) */
+export function searchTypeInline() {
+  return sanitizeMarkup({
+    inline_keyboard: [
+      [
+        { text: '🔎 جستجوی پیام', callback_data: 'op:search:msg', style: 'primary' },
+        { text: '🔎 جستجوی کاربر', callback_data: 'op:search:user', style: 'primary' },
+      ],
+      [{ text: 'بازگشت', callback_data: 'op:home', style: 'primary' }],
+    ],
   });
 }
 
