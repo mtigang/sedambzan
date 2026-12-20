@@ -14,18 +14,18 @@ export function adminPanelHomeText() {
 export function adminPanelHomeKeyboard() {
   return sanitizeMarkup({
     inline_keyboard: [
-      [{ text: 'پیام‌های در انتظار', callback_data: 'ap:pending', style: 'success' }],
+      [{ text: 'پیام‌های در انتظار', callback_data: 'ap:pending', style: 'primary' }],
       [
         { text: 'شیفت من', callback_data: 'ap:shift', style: 'primary' },
         { text: 'عملکرد من', callback_data: 'ap:perf', style: 'primary' },
       ],
       [
         { text: 'فراخوان کانال', callback_data: 'ap:call', style: 'primary' },
-        { text: 'حذف پیام کانال', callback_data: 'ap:del', style: 'danger' },
+        { text: 'حذف پیام کانال', callback_data: 'ap:del', style: 'primary' },
       ],
       [
         { text: 'درخواست کمک', callback_data: 'ap:help', style: 'primary' },
-        { text: 'گزارش مشکل', callback_data: 'ap:bug', style: 'danger' },
+        { text: 'گزارش مشکل', callback_data: 'ap:bug', style: 'primary' },
       ],
       [{ text: 'ارسال به‌عنوان کاربر عادی', callback_data: 'ap:senduser', style: 'primary' }],
     ],

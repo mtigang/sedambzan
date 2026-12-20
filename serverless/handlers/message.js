@@ -167,6 +167,9 @@ import {
   clearForceJoinQueue,
   promoteNextForceJoinFromQueue,
   saveForceJoinCampaign,
+  getActiveShadowCampaign,
+  saveShadowForceJoinState,
+  getShadowForceJoinState,
   parseChannelLinkInput,
   inspectChannelForForceJoin,
   forceJoinChannelList,
@@ -911,7 +914,7 @@ export default async function (message) {
       return;
     }
 
-    if ((role === 'admin' || role === 'subleader') && text === '📌 فراخوان کانال') {
+    if ((role === 'admin' || role === 'subleader') && (text === '📌 فراخوان کانال' || text === '📢 فراخوان کانال')) {
       try {
         const keys = await activeShiftChannelKeys(userId);
         if (!keys || !keys.length) {
@@ -1044,7 +1047,7 @@ export default async function (message) {
     }
 
 
-    if (text === '🗑 حذف پیام‌های خودم') {
+    if ((text === '🗑 حذف پیام‌های خودم' || text === '🗑 حذف پیام')) {
       await setState(userId, 'user_del_own');
       await api.sendMessage({
         chat_id: chatId,
@@ -1309,7 +1312,7 @@ if (text === '📝 ارسال پیام') {
       return;
     }
 
-    if (text === '📢 لیست چنل‌های مجموعه آرال') {
+    if ((text === '📢 لیست چنل‌های مجموعه آرال' || text === '📢 آرال')) {
       const lines = ['📢 چنل‌های مجموعه آرال 🐳', 'انتخاب کن و سر بزن بهمون', ''];
       for (const c of Object.values(DEFAULT_CHANNELS || {})) {
         lines.push('• ' + c.title);
@@ -1329,7 +1332,7 @@ if (text === '📝 ارسال پیام') {
       return;
     }
 
-    if (text === '📊 وضعیت پیام من') {
+    if ((text === '📊 وضعیت پیام من' || text === '📊 پیگیری پیام')) {
       let list = [];
       try {
         list = await loadUserMessages(userId, 15, { maxScan: 20000, maxRounds: 25 });
@@ -1453,7 +1456,7 @@ if (text === '📝 ارسال پیام') {
     
     
     // —— سیستم پیام ناشناس ——
-    if (text === '🕶 پیام ناشناس') {
+    if ((text === '🕶 پیام ناشناس' || text === '🕶 ناشناس به مشترکین آرال')) {
       await clearState(userId);
       await ensureAnonSettings(userId);
       await api.sendMessage({
@@ -1594,7 +1597,7 @@ if (text === '📝 ارسال پیام') {
     }
 
 
-    if (text === '💬 انتقادات، پیشنهادات، گزارش مشکل') {
+    if ((text === '💬 انتقادات، پیشنهادات، گزارش مشکل' || text === '💬 ارتباط با ما')) {
       await setState(userId, 'feedback');
       await api.sendMessage({
         chat_id: chatId,
@@ -2258,14 +2261,17 @@ if ((role === 'admin' || role === 'subleader' || owner) && text === '📥 پیا
               } catch (_e) {}
       const res = await createReviewBatch(userId);
       if (res.status === 'no_shift') {
+        const isSl = role === 'subleader';
         await api.sendMessage({
           chat_id: chatId,
-          text: '⏰ الان داخل بازهٔ شیفت ثبت‌شده نیستید.\n\nاگر تازه شیفت برداشتید، فقط وقتی ساعت شیفت‌تان شروع شود می‌توانید پیام‌های در انتظار را بگیرید.\nاز «⏰ شیفت من» ساعت ثبت‌شده را چک کنید.',
+          text: isSl
+            ? '📭 هنوز کانال ساب‌لیدری برای شما فعال نیست یا دسترسی بررسی ثبت نشده.\nاگر تازه منصوب شده‌اید چند لحظه بعد دوباره تلاش کنید.'
+            : '⏰ الان داخل بازهٔ شیفت ثبت‌شده نیستید.\n\nاگر تازه شیفت برداشتید، فقط وقتی ساعت شیفت‌تان شروع شود می‌توانید پیام‌های در انتظار را بگیرید.\nاز «⏰ شیفت من» ساعت ثبت‌شده را چک کنید.',
           reply_markup: await roleKb(userId),
         });
         return;
       }
-      if (res.status === 'busy') {
+if (res.status === 'busy') {
         await api.sendMessage({
           chat_id: chatId,
           text: '⏳ درخواست قبلی شما در حال پردازش است. چند ثانیه بعد دوباره تلاش کنید.',
@@ -3193,11 +3199,27 @@ if ((role === 'admin' || role === 'subleader' || owner) && text === '📥 پیا
           reviewer = 'ادمین';
         }
       }
-      // ساب‌لیدر نباید آیدی/اسم فرستنده را ببیند
+      let senderBlock = '';
+      try {
+        const suid = Number(row.userId ?? row.user_id);
+        const su = await getUser(suid);
+        const sname = su
+          ? ([su.firstName, su.lastName].filter(Boolean).join(' ').trim() || '—')
+          : '—';
+        const suname = su && su.username ? '@' + String(su.username).replace(/^@/, '') : '—';
+        senderBlock =
+          '👤 اطلاعات ارسال‌کننده\nنام: ' +
+          sname +
+          '\nیوزرنیم: ' +
+          suname +
+          '\nآیدی عددی: ' +
+          suid +
+          '\n\n';
+      } catch (_e) {}
       const body =
-        '#' +
+        'شناسه پیام: #' +
         row.id +
-        ' | ' +
+        '\nوضعیت: ' +
         row.status +
         '\nبررسی‌کننده: ' +
         reviewer +
@@ -3205,6 +3227,7 @@ if ((role === 'admin' || role === 'subleader' || owner) && text === '📥 پیا
         (row.submittedAt ? '\n🕐 زمان ارسال: ' + formatTsJalali(row.submittedAt) : '') +
         (row.rejectReason ? '\nدلیل رد: ' + row.rejectReason : '') +
         '\n\n' +
+        senderBlock +
         String(row.content || '').slice(0, 500);
       await api.sendMessage({ chat_id: chatId, text: body, reply_markup: await roleKb(userId) });
       return;
@@ -4663,7 +4686,7 @@ if ((role === 'admin' || role === 'subleader' || owner) && text === '📥 پیا
     }
 
     
-    if (owner && text === '📋 لیست بن‌شدگان') {
+    if (owner && (text === '📋 لیست بن‌شدگان' || text === '🚫 بن / لیست بن‌شدگان' || text === 'بن')) {
       try {
         const banned = await listBlockedUsers(60);
         if (!banned.length) {
@@ -4674,8 +4697,8 @@ if ((role === 'admin' || role === 'subleader' || owner) && text === '📥 پیا
           });
           return;
         }
-        let textOut = '📋 کاربران بن‌شده (' + banned.length + ')\nروی دکمه «رفع بن» بزنید:\n';
-        for (const u of banned.slice(0, 40)) {
+        let textOut = '📋 کاربران بن‌شده (' + banned.length + ')\n۱۵ نفر اخیر · صفحه ۱\nروی دکمه «رفع بن» بزنید:\n';
+        for (const u of banned.slice(0, 15)) {
           const uid = Number(u.userId ?? u.user_id);
           const name =
             [u.firstName || u.first_name, u.lastName || u.last_name].filter(Boolean).join(' ') ||
@@ -4686,7 +4709,7 @@ if ((role === 'admin' || role === 'subleader' || owner) && text === '📥 پیا
         await api.sendMessage({
           chat_id: chatId,
           text: textOut.slice(0, 3500),
-          reply_markup: bannedListInline(banned),
+          reply_markup: bannedListInline(banned, 0),
         });
       } catch (e) {
         console.error('ban list', e);
@@ -5128,7 +5151,7 @@ if ((role === 'admin' || role === 'subleader' || owner) && text === '📥 پیا
       return;
     }
 
-if (owner && text === '📣 اطلاعیه') {
+if (owner && (text === '📣 اطلاعیه' || text === 'اطلاعیه')) {
       try {
         await clearState(userId);
         let active = [];
@@ -5185,7 +5208,7 @@ if (owner && (text === '⚙️ ابزار ربات' || text === '⚙️ تنظی
     }
 
 
-    if (owner && text === '🔐 عضویت اجباری') {
+    if (owner && (text === '🔐 عضویت اجباری' || text === 'عضویت اجباری')) {
       try {
         const camp = await getForceJoinCampaign();
         const queue = await getForceJoinQueue();
@@ -5235,9 +5258,9 @@ if (owner && (text === '⚙️ ابزار ربات' || text === '⚙️ تنظی
               ' · تأیید: ' +
               (shadowCamp.confirmedCount || 0) +
               '\n' +
-              '• منطق تخصیص: ۵ عادی / ۵ مخفی\n\n';
+              '• منطق تخصیص: ۲ عادی / ۱ مخفی\n\n';
           } else {
-            t += '🔒 کمپین مخفی: خاموش\n• منطق در صورت فعال‌سازی: ۵ عادی / ۵ مخفی\n\n';
+            t += '🔒 کمپین مخفی: خاموش\n• منطق در صورت فعال‌سازی: ۲ عادی / ۱ مخفی\n\n';
           }
         }
         if (queue && queue.length) {
@@ -5404,10 +5427,10 @@ if (owner && (text === '⚙️ ابزار ربات' || text === '⚙️ تنظی
           await api.sendMessage({
             chat_id: chatId,
             text:
-              '🔒 کمپین مخفی فعال شد.\\n' +
+              '🔒 کمپین مخفی فعال شد.\n' +
               'هدف: ' +
               target +
-              '\\nمنطق تخصیص: ۵ عادی / ۵ مخفی\\n' +
+              '\nمنطق تخصیص: ۲ عادی / ۱ مخفی\n' +
               'در تاریخچه عمومی ثبت نمی‌شود.',
             reply_markup: await roleKb(userId),
           });
@@ -5465,7 +5488,7 @@ if (owner && (text === '⚙️ ابزار ربات' || text === '⚙️ تنظی
           text:
             '✅ «' +
             (info.title || info.username || info.chatId) +
-            '» اضافه شد.\\nلینک بعدی یا عدد هدف را بفرستید.',
+            '» اضافه شد.\nلینک بعدی یا عدد هدف را بفرستید.',
           reply_markup: sanitizeMarkup(backKeyboard()),
         });
       } catch (e) {
@@ -5861,7 +5884,7 @@ if (owner && (text === '⚙️ ابزار ربات' || text === '⚙️ تنظی
       return;
     }
 
-    if (owner && text === '🛑 انواع غیرفعال‌سازی') {
+    if (owner && (text === '🛑 انواع غیرفعال‌سازی' || text === 'غیرفعال‌سازی ربات')) {
       try {
         const [fri, botOn, queue] = await Promise.all([
           isFridayMode(),
@@ -5892,7 +5915,7 @@ if (owner && (text === '⚙️ ابزار ربات' || text === '⚙️ تنظی
       return;
     }
 
-    if (owner && text === '🧪 تست کانال‌ها') {
+    if (owner && (text === '🧪 تست کانال‌ها' || text === 'تست کانال ها')) {
       await api.sendMessage({ chat_id: chatId, text: 'در حال تست کانال‌ها...' });
       const results = await testChannels();
       let t = '🧪 نتیجه تست\n\n';
@@ -6045,7 +6068,7 @@ if (owner && (text === '⚙️ ابزار ربات' || text === '⚙️ تنظی
         chat_id: chatId,
         text: 'برای تأیید پاک‌سازی صف، دکمه زیر را بزنید یا بنویسید: بله',
         reply_markup: {
-          keyboard: [[{ text: 'بله پاک کن' }], [{ text: '◀️ بازگشت' }]],
+          keyboard: [[{ text: 'بله پاک کن' }], [{ text: '◀️ بازگشت', style: 'danger' }]],
           resize_keyboard: true,
         },
       });
@@ -6133,6 +6156,7 @@ if (owner && (text === '⚙️ ابزار ربات' || text === '⚙️ تنظی
         '🚫 افراد مسدودشده': 1,
         '⚙️ تنظیمات دریافت پیام': 1,
         '🕶 پیام ناشناس': 1,
+        '🕶 ناشناس به مشترکین آرال': 1,
         '📝 ارسال پیام': 1,
       };
       if (menuSkip[text]) {

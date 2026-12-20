@@ -58,11 +58,14 @@ async function settingSet(key, value) {
 export function anonMainKeyboard() {
   return sanitizeMarkup({
     keyboard: [
-      [{ text: '✉️ ارسال پیام جدید' }],
-      [{ text: '📥 پیام‌های دریافتی' }, { text: '💬 گفت‌وگوهای من' }],
-      [{ text: '🚫 افراد مسدودشده' }],
-      [{ text: '⚙️ تنظیمات دریافت پیام' }],
-      [{ text: '◀️ بازگشت' }],
+      [{ text: '✉️ ارسال پیام جدید', style: 'primary' }],
+      [
+        { text: '📥 پیام‌های دریافتی', style: 'success' },
+        { text: '💬 گفت‌وگوهای من', style: 'primary' },
+      ],
+      [{ text: '🚫 افراد مسدودشده', style: 'primary' }],
+      [{ text: '⚙️ تنظیمات دریافت پیام', style: 'success' }],
+      [{ text: '◀️ بازگشت', style: 'danger' }],
     ],
     resize_keyboard: true,
   });
