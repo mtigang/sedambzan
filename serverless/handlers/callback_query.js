@@ -3352,13 +3352,18 @@ if (data.startsWith('reject_menu:')) {
           return;
         }
         let isAdm = false;
+        let isSubLeader = false;
         try {
           isAdm = await isUserChannelAdmin(userId, ck);
         } catch (_e) {}
-        if (!isAdm && !isOwner(userId)) {
+        try {
+          const slChannel = normalizeChannelKey(await getActiveSubLeaderChannel(userId));
+          isSubLeader = !!slChannel && slChannel === ck;
+        } catch (_e) {}
+        if (!isAdm && !isSubLeader && !isOwner(userId)) {
           await api.answerCallbackQuery({
             callback_query_id: cq.id,
-            text: 'فقط ادمین همین کانال',
+            text: 'فقط ادمین یا ساب‌لیدر همین کانال',
             show_alert: true,
           });
           return;
@@ -3379,10 +3384,12 @@ if (data.startsWith('reject_menu:')) {
         try {
           prev = await settingGet(takenKey, '');
         } catch (_e) {}
-        if (prev && Number(prev) !== Number(userId)) {
+        if (prev) {
           await api.answerCallbackQuery({
             callback_query_id: cq.id,
-            text: 'قبلاً فرد دیگری قبول کرده',
+            text: Number(prev) === Number(userId)
+              ? 'شما قبلاً این درخواست را پذیرفته‌اید'
+              : 'قبلاً فرد دیگری قبول کرده',
             show_alert: true,
           });
           return;
@@ -3424,50 +3431,36 @@ if (data.startsWith('reject_menu:')) {
           }
         } catch (_e) {}
 
-        // تداخل شخصی خود کمک‌کننده
+        // اگر کمک‌کننده از قبل در همین کانال شیفت هم‌پوشان دارد، همان شیفت برای کمک کافی است؛
+        // شیفت تکراری نساز. تداخل با کانال دیگر همچنان ممنوع است.
+        let alreadyOnChannelShift = false;
         try {
           const conf = await findAdminShiftConflict(userId, pdate, startHm, endHm);
           if (conf) {
             const confCk = normalizeChannelKey(conf.channelKey || conf.channel_key || '');
             if (confCk === ck) {
-              // همین کانال — قبلاً شیفت دارد؛ کمک را موفق حساب کن
-              try { await settingSet(takenKey, String(userId)); } catch (_e) {}
+              alreadyOnChannelShift = true;
+            } else {
               await api.answerCallbackQuery({
                 callback_query_id: cq.id,
-                text: 'شما از قبل در این بازه شیفت دارید',
+                text: 'تداخل با شیفت دیگر شما',
                 show_alert: true,
               });
               return;
             }
-            await api.answerCallbackQuery({
-              callback_query_id: cq.id,
-              text: 'تداخل با شیفت دیگر شما',
-              show_alert: true,
-            });
-            return;
           }
         } catch (eConf) {
           console.error('help_ok conflict', eConf);
-        }
-
-        // منطق ظرفیت دو ادمین؛ برای کمک حداکثر ۲+۱
-        const HELP_MAX = (Number(MAX_ADMINS_PER_SHIFT_SLOT) || 2) + 1;
-        let slotN = 0;
-        try {
-          slotN = await countChannelSlotAdmins(ck, startHm, endHm, userId);
-        } catch (eSlot) {
-          console.error('help_ok slot count', eSlot);
-          slotN = HELP_MAX;
-        }
-        if (slotN >= HELP_MAX) {
           await api.answerCallbackQuery({
             callback_query_id: cq.id,
-            text: 'ظرفیت این بازه پر است (حداکثر ۳ نفر با کمک)',
+            text: 'خطا در بررسی تداخل شیفت',
             show_alert: true,
           });
           return;
         }
 
+        // قفل مشترک هم ظرفیت شیفت و هم پذیرش همین درخواست را محافظت می‌کند.
+        const HELP_MAX = (Number(MAX_ADMINS_PER_SHIFT_SLOT) || 2) + 1;
         const hourPad = String(Number(String(startHm).split(':')[0]) || 0).padStart(2, '0');
         const slotLock = 'shift_slot:' + ck + ':' + pdate + ':' + hourPad;
         let tok = null;
@@ -3480,55 +3473,67 @@ if (data.startsWith('reject_menu:')) {
         }
 
         try {
-          // شمارش دوباره زیر قفل
-          try {
-            slotN = await countChannelSlotAdmins(ck, startHm, endHm, userId);
-          } catch (_e) {}
-          if (slotN >= HELP_MAX) {
+          // وضعیت پذیرش را زیر قفل دوباره بخوان تا دو نفر هم‌زمان قبول نکنند.
+          const prevLocked = await settingGet(takenKey, '');
+          if (prevLocked) {
             await api.answerCallbackQuery({
               callback_query_id: cq.id,
-              text: 'ظرفیت این بازه پر است (حداکثر ۳ نفر با کمک)',
+              text: Number(prevLocked) === Number(userId)
+                ? 'شما قبلاً این درخواست را پذیرفته‌اید'
+                : 'قبلاً فرد دیگری قبول کرده',
               show_alert: true,
             });
             return;
           }
-          await db
-            .insert(shifts)
-            .values({
-              channelKey: ck,
-              adminId: Number(userId),
-              shiftDate: pdate,
-              startHm: startHm,
-              endHm: endHm,
-              status: 'active',
-            })
-            .run();
-          try {
-            if (typeof dedupeActiveShifts === 'function') await dedupeActiveShifts(ck);
-          } catch (_e) {}
-        } catch (eIns) {
-          console.error('help_ok insert shift', eIns);
-          // اگر رکورد تکراری باشد، هنوز کمک را قبول‌شده حساب کن
-          try {
-            const conf2 = await findAdminShiftConflict(userId, pdate, startHm, endHm);
-            if (conf2 && normalizeChannelKey(conf2.channelKey || conf2.channel_key || '') === ck) {
-              try { await settingSet(takenKey, String(userId)); } catch (_e) {}
-            } else {
+
+          if (!alreadyOnChannelShift) {
+            let slotN = 0;
+            try {
+              slotN = await countChannelSlotAdmins(ck, startHm, endHm, userId);
+            } catch (eSlot) {
+              console.error('help_ok slot count', eSlot);
+              slotN = HELP_MAX;
+            }
+            if (slotN >= HELP_MAX) {
               await api.answerCallbackQuery({
                 callback_query_id: cq.id,
-                text: 'خطا در ثبت شیفت کمکی',
+                text: 'ظرفیت این بازه پر است (حداکثر ۳ نفر با کمک)',
                 show_alert: true,
               });
               return;
             }
-          } catch (_e) {
-            await api.answerCallbackQuery({
-              callback_query_id: cq.id,
-              text: 'خطا در ثبت شیفت کمکی',
-              show_alert: true,
-            });
-            return;
+
+            try {
+              await db
+                .insert(shifts)
+                .values({
+                  channelKey: ck,
+                  adminId: Number(userId),
+                  shiftDate: pdate,
+                  startHm: startHm,
+                  endHm: endHm,
+                  status: 'active',
+                })
+                .run();
+              try {
+                if (typeof dedupeActiveShifts === 'function') await dedupeActiveShifts(ck);
+              } catch (_e) {}
+            } catch (eIns) {
+              console.error('help_ok insert shift', eIns);
+              // درج هم‌زمانِ شیفت یکسان را فقط وقتی می‌پذیریم که شیفت همان کانال واقعاً ثبت شده باشد.
+              const conf2 = await findAdminShiftConflict(userId, pdate, startHm, endHm);
+              if (!conf2 || normalizeChannelKey(conf2.channelKey || conf2.channel_key || '') !== ck) {
+                await api.answerCallbackQuery({
+                  callback_query_id: cq.id,
+                  text: 'خطا در ثبت شیفت کمکی',
+                  show_alert: true,
+                });
+                return;
+              }
+            }
           }
+
+          await settingSet(takenKey, String(userId));
         } finally {
           try {
             if (tok && typeof releaseLock === 'function') await releaseLock(slotLock, tok);
@@ -3536,15 +3541,14 @@ if (data.startsWith('reject_menu:')) {
         }
 
         try {
-          await settingSet(takenKey, String(userId));
-        } catch (_e) {}
-        try {
           if (typeof clearMemo === 'function') clearMemo('ask:' + Number(userId));
         } catch (_e) {}
 
         await api.answerCallbackQuery({
           callback_query_id: cq.id,
-          text: 'شیفت کمکی ثبت شد',
+          text: alreadyOnChannelShift
+            ? 'درخواست کمک پذیرفته شد؛ شیفت فعال همین کانال شما حفظ شد'
+            : 'شیفت کمکی ثبت شد',
           show_alert: true,
         });
 
@@ -3571,10 +3575,9 @@ if (data.startsWith('reject_menu:')) {
         }
         const doneText =
           (cq.message && cq.message.text ? cq.message.text : '') +
-          '\n\n✅ شما قبول کردید.\nشیفت کمکی: ' +
-          startHm +
-          '–' +
-          endHm +
+          (alreadyOnChannelShift
+            ? '\n\n✅ شما درخواست کمک را پذیرفتید. شیفت فعال همین کانال شما برای کمک کافی است؛ شیفت تکراری ثبت نشد.'
+            : '\n\n✅ شما قبول کردید.\nشیفت کمکی: ' + startHm + '–' + endHm) +
           '\nالان «📥 پیام‌های در انتظار» را بزنید.';
         try {
           await api.editMessageText({
